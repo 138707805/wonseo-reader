@@ -85,7 +85,8 @@ const TASKS: Record<string, string> = {
     'opening and closing fragments in full, as the matching part of those sentences. <glossary>, when given, lists terms as "English => 한국어": ' +
     'use exactly those Korean renderings every time. ' +
     'Give exactly one Korean paragraph for each paragraph of the text (paragraphs are separated by blank lines), in the same order. ' +
-    'Keep numbers, footnote marks, formulas and names. Output only the translation, no notes. ' +
+    'Keep numbers, footnote marks, formulas and names. Output only the translation: start directly with the first paragraph\'s translation, ' +
+    'with no preface and no remarks about the glossary, the context or the paragraph count. ' +
     'Use the plain written style (-다) throughout, as in a published Korean translation, and write only Korean Hangul ' +
     '(plus the English terms kept in parentheses): never Japanese or Chinese characters.',
   explain:
@@ -96,7 +97,7 @@ const TASKS: Record<string, string> = {
   glossary:
     'The book text is samples from across one book. List the 15-40 terms a reader must see translated the same way every time: technical terms, ' +
     'key concepts and the names of people, organisations and places. One per line, exactly "English => 한국어", using the Korean a published ' +
-    'translation would use (names transliterated in Hangul). Skip everyday words. Output only the list.',
+    'translation would use (names transliterated in Hangul). Skip ordinary words a dictionary translates one way (analyst, pandemic, team). Output only the list.',
   keywords:
     'The student asked a question (inside <question>) about a book that may be in English or Korean. Reply with only search keywords or short phrases likely to appear in the book, comma-separated: ' +
     'always 4-8 in English (translate Korean terms), then, if the question is in Korean, 2-4 in Korean.',
