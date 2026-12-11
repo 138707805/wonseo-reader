@@ -53,7 +53,8 @@ const json = (body: object, status = 200) =>
 const fail = (error: string, status: number) => json({ error }, status);
 
 async function ipKey(req: Request): Promise<string> {
-  const ip = req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() || req.headers.get('cf-connecting-ip') || 'unknown';
+  // cf-connecting-ip / x-real-ip are set by Supabase's edge (Cloudflare); x-forwarded-for can be sent by the client, so it is last.
+  const ip = req.headers.get('cf-connecting-ip') || req.headers.get('x-real-ip') || req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() || 'unknown';
   const d = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`wonseo:${ip}`)));
   return [...d.slice(0, 8)].map((b) => b.toString(16).padStart(2, '0')).join(''); // only a hash is stored
 }

@@ -149,3 +149,14 @@ test('IP is stored only as a hash; CORS preflight works', async () => {
   assert.equal(pre.status, 204);
   assert.equal(pre.headers.get('access-control-allow-origin'), '*');
 });
+
+test('a client-sent x-forwarded-for cannot dodge the per-IP count when cf-connecting-ip is present', async () => {
+  env = { GROQ_API_KEY: 'g' };
+  mockFetch({ groq: groqReply('G') });
+  for (const fake of ['7.7.7.7', '8.8.8.8']) {
+    await handle(new Request('http://x', { method: 'POST', headers: { 'cf-connecting-ip': '1.1.1.1', 'x-forwarded-for': fake }, body: JSON.stringify({ task: 'translate', text: 'a' }) }), deps());
+  }
+  const mine = rows.filter((r) => r.who !== '*' && r.period === '2026-12');
+  assert.equal(mine.length, 1);
+  assert.equal(mine[0].requests, 2);
+});
