@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { toParagraphs, inkContrast, hiddenReason, searchPages, rankPages, chunkPages, stripZeroWidth, isKorean, questionWords, edgeRepeats, translateEstimate, fmtTokens, fmtUsd, splitQuiz, bestSentence, ocrText, needsOcr } from './text.ts';
+import { toParagraphs, inkContrast, hiddenReason, searchPages, rankPages, chunkPages, stripZeroWidth, isKorean, questionWords, edgeRepeats, translateEstimate, fmtTokens, fmtUsd, splitQuiz, bestSentence, ocrText, needsOcr, brokenText } from './text.ts';
 
 test('toParagraphs splits on big gaps and re-joins hyphens', () => {
   const out = toParagraphs([
@@ -147,4 +147,14 @@ test('ocrText: heading split off by size, lines joined across OCR blocks, hyphen
   assert.equal(needsOcr({ text: '12' }), true);
   assert.equal(needsOcr({ text: '', ocr: true }), false);
   assert.equal(needsOcr({ text: 'Cells are the basic unit of life. Every living thing is made of cells.' }), false);
+});
+
+test('brokenText: symbol soup from a font without a character map, but not formulas or Korean', () => {
+  assert.equal(brokenText('ÿþ€‚ƒ„…†‡ˆ‰Š‹ŒŽ‘’“”•–—˜™š›œžŸ¡¢£¤¥¦§¨©ª«¬®¯°±²³´µ¶·¸¹º»¼½¾¿'), true);
+  assert.equal(brokenText('\uE001\uE002\uE003 '.repeat(20)), true);
+  assert.equal(brokenText('細胞是生命的基本單位所有生物都由一個或多個細胞組成細胞內發生化學反應'), true); // Han from a broken Korean font
+  assert.equal(brokenText('y = 3x + 2, f(x) = x² − 4x + 4 = (x − 2)², so x = 2 when f(x) = 0. Solve 2x + 5 = 11.'), false);
+  assert.equal(brokenText('세포는 생명의 기본 단위이다. 모든 생물은 하나 이상의 세포로 이루어져 있다.'), false);
+  assert.equal(needsOcr({ text: 'ÿþ€‚ƒ„…†‡ˆ‰Š‹ŒŽ‘’“”•–—˜™š›œžŸ¡¢£¤¥¦§¨©ª«¬' }), true);
+  assert.equal(needsOcr({ text: 'ÿþ€‚ƒ„…†‡ˆ‰Š‹ŒŽ‘’“”•–—˜™š›œžŸ¡¢£¤¥¦§¨©ª«¬', ocr: true }), false);
 });

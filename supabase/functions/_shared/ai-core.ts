@@ -171,7 +171,7 @@ export async function handle(req: Request, deps: Deps): Promise<Response> {
   if (body?.task === 'admin') return admin(req, body, deps, month, day);
   const task = body?.task;
   const text = typeof body?.text === 'string' ? body.text : '';
-  const question = typeof body?.question === 'string' ? body.question.slice(0, 1000) : '';
+  const question = typeof body?.question === 'string' ? body.question.slice(0, 4000) : ''; // quiz questions can quote a passage
   const context = typeof body?.context === 'string' ? body.context.slice(0, 4000) : '';
   if (typeof task !== 'string' || !Object.hasOwn(TASKS, task)) return fail('알 수 없는 요청입니다.', 400);
   if (!text.trim() && task !== 'keywords') return fail('보낼 글자가 없습니다.', 400);

@@ -261,26 +261,38 @@ try {
   await page.goBack();
   await page.getByText('Economics 101', { exact: true }).waitFor();
 
-  // Scanned PDF (page images only): read on this device by OCR, then usable for search and quiz, and kept for the next visit.
+  // A password-protected PDF gets a clear message.
+  await page.locator('input[type=file]').setInputFiles('tests/fixtures/locked.pdf');
+  await page.getByText(/암호가 걸린 PDF입니다/).waitFor();
+
+  // Scanned PDF (page images only): read on this device by OCR (English, Korean, two columns, upside down),
+  // then usable for search and quiz, and kept for the next visit.
   await page.locator('input[type=file]').setInputFiles('tests/fixtures/scanned.pdf');
-  await page.getByText('스캔본: 글자 읽기 전 3쪽').waitFor({ timeout: 30000 });
+  await page.getByText('스캔본: 글자 읽기 전 5쪽').waitFor({ timeout: 30000 });
   await page.getByRole('link', { name: 'scanned', exact: true }).click();
   await page.getByText(/스캔본 글자 읽는 중/).waitFor();
   await page.locator('.original').getByText(/Ribosomes build proteins by reading the genetic instructions/).waitFor({ timeout: 90000 });
-  await page.getByText(/스캔본 글자 읽는 중/).waitFor({ state: 'detached', timeout: 90000 });
+  await page.getByText(/스캔본 글자 읽는 중/).waitFor({ state: 'detached', timeout: 180000 });
   assert.match(await page.locator('.original').innerText(), /그림에서 읽은 글자[\s\S]*Chapter 2\. The Cell Factory[\s\S]*Lysosomes break down worn-out parts of the cell and recycle their materials\./);
   await page.locator('.original p', { hasText: /^Chapter 2\. The Cell Factory$/ }).waitFor(); // heading is its own paragraph
+  const goTo = async (n) => { await page.getByLabel('쪽 번호로 이동').fill(String(n)); await page.getByLabel('쪽 번호로 이동').press('Enter'); };
+  await goTo(3); // a two-column textbook scan: columns read in order, hyphenated words re-joined
+  await page.locator('.original').getByText(/underlies nearly every argument in microeconomic theory\. Firms compare the expected return/).first().waitFor(); // the sample page has this paragraph twice
+  await goTo(4); // a Korean scan
+  await page.locator('.original').getByText(/세포는 생명의 기본 단위이다/).waitFor();
+  await goTo(5); // scanned upside down
+  await page.locator('.original').getByText(/Chloroplasts capture light energy/).waitFor();
+  await goTo(1);
+
+  // Quiz from a screenshot: its text fills the quiz box, then related pages are found (English and Korean questions).
   await page.getByRole('tab', { name: '퀴즈' }).click();
   await page.getByLabel('AI가 정답과 근거도 찾기').uncheck();
-  await page.getByLabel('퀴즈 문제').fill('What packages proteins?\na) Golgi apparatus\nb) nucleus');
+  await page.getByLabel('문제 사진·캡처 넣기').setInputFiles('tests/fixtures/quiz.png');
+  await page.waitForFunction(() => /엽록체/.test(document.querySelector('textarea[aria-label="퀴즈 문제"]')?.value ?? ''), null, { timeout: 60000 });
+  assert.match(await page.getByLabel('퀴즈 문제').inputValue(), /1\. What packages proteins\?\s*a\) Golgi apparatus\s*b\) nucleus\s*2\. 엽록체는/);
   await page.getByRole('button', { name: '빠르게 찾기' }).click();
   assert.match(await page.getByRole('region', { name: '문제 1' }).innerText(), /관련 쪽\s*p\.2[\s\S]*Golgi apparatus packages proteins/);
-  // p.3 is a two-column textbook scan: columns read in order, hyphenated words re-joined.
-  await page.getByRole('button', { name: '다음 쪽' }).click();
-  await page.getByRole('button', { name: '다음 쪽' }).click();
-  await page.locator('.original').getByText(/underlies nearly every argument in microeconomic theory\. Firms compare the expected return/).first().waitFor(); // the sample page has this paragraph twice
-  await page.getByRole('button', { name: '이전 쪽' }).click();
-  await page.getByRole('button', { name: '이전 쪽' }).click();
+  assert.match(await page.getByRole('region', { name: '문제 2' }).innerText(), /관련 쪽\s*p\.4[\s\S]*엽록체는 빛 에너지를/);
   await page.reload();
   await page.locator('.original').getByText(/Ribosomes build proteins/).waitFor();
   assert.equal(await page.getByText(/스캔본 글자 읽는 중/).count(), 0, 'OCR text was saved; not read again');

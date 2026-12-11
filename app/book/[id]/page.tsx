@@ -50,7 +50,7 @@ export default function Reader() {
   const [quiz, setQuiz] = useState<QuizItem[]>([]);
   const [quizAi, setQuizAi] = useState(true);
   const [ocr, setOcr] = useState<{ done: number; total: number; error?: string } | null>(null);
-  const ocrStop = useRef(false);
+  const ocrRun = useRef<{ stop: boolean } | null>(null); // the OCR run in progress; a new run or leaving the book stops it
   const bookRef = useRef<Book | null>(null);
   const [sel, setSel] = useState('');
   const [explain, setExplain] = useState<{ src: string; text: string } | null>(null);
@@ -93,7 +93,7 @@ export default function Reader() {
         readScans(b, doc, p);
       }
     })();
-    return () => { ocrStop.current = true; doc?.loadingTask.destroy(); };
+    return () => { if (ocrRun.current) ocrRun.current.stop = true; doc?.loadingTask.destroy(); };
   }, [id]);
 
   /** Scanned pages have no text layer: read them by OCR, the open page first, saving each page so a later visit resumes. */
@@ -101,23 +101,26 @@ export default function Reader() {
     const todo = b.pages.map((p, i) => i + 1).filter((n) => needsOcr(b.pages[n - 1]));
     if (!todo.length) return;
     todo.sort((x, y) => (x < from ? x + b.pageCount : x) - (y < from ? y + b.pageCount : y));
-    ocrStop.current = false;
+    if (ocrRun.current) ocrRun.current.stop = true;
+    const run = { stop: false };
+    ocrRun.current = run;
     let done = 0;
     setOcr({ done, total: todo.length });
     try {
       const { ocrPages } = await import('@/lib/ocr');
       await ocrPages(doc, todo, async (n, text) => {
-        const cur = bookRef.current!;
+        const cur = bookRef.current;
+        if (run.stop || !cur || cur.id !== b.id) return; // never write one book's pages into another
         const pages = cur.pages.slice();
         pages[n - 1] = { ...pages[n - 1], text: text || pages[n - 1].text, ocr: true };
         bookRef.current = { ...cur, pages };
         setBook(bookRef.current);
-        await put('books', id, bookRef.current);
+        await put('books', b.id, bookRef.current);
         setOcr({ done: ++done, total: todo.length });
-      }, () => ocrStop.current);
-      if (!ocrStop.current) setOcr(null);
+      }, () => run.stop);
+      if (!run.stop) setOcr(null);
     } catch (e) {
-      if (!ocrStop.current) setOcr({ done, total: todo.length, error: (e as Error).message });
+      if (!run.stop) setOcr({ done, total: todo.length, error: (e as Error).name === 'QuotaExceededError' ? '기기 저장 공간이 부족합니다. 안 쓰는 책을 지워 주세요.' : (e as Error).message });
     }
   }
 
@@ -305,6 +308,16 @@ export default function Reader() {
     });
   }
 
+  /** A quiz photo or screenshot → its text, added to the quiz box. */
+  function quizFromImage(file: Blob) {
+    return run('사진에서 문제 글자를 읽는 중…', async () => {
+      const { ocrImage } = await import('@/lib/ocr');
+      const text = await ocrImage(file);
+      if (!text) throw new Error('사진에서 글자를 찾지 못했습니다. 문제가 크게 나오게 찍어 주세요.');
+      setQuizText((q) => (q.trim() ? `${q.trim()}\n\n${text}` : text));
+    });
+  }
+
   function cite(p: number, k?: number) {
     const target = k ? askBooks[k - 1] : book;
     if (target && target.id !== id) router.push(`/book/${target.id}?p=${p}`);
@@ -346,7 +359,7 @@ export default function Reader() {
         <p className="ocrbar row" role={ocr.error ? 'alert' : undefined}>
           {ocr.error ? <span className="error">스캔본 글자 읽기가 멈췄습니다: {ocr.error}</span>
             : <span>스캔본 글자 읽는 중… {ocr.done}/{ocr.total}쪽 · 이 화면을 열어 두세요(닫아도 다음에 열면 이어서 읽음)</span>}
-          {!ocr.error && <button onClick={() => { ocrStop.current = true; setOcr(null); }}>중지</button>}
+          {!ocr.error && <button onClick={() => { if (ocrRun.current) ocrRun.current.stop = true; setOcr(null); }}>중지</button>}
           {ocr.error && pdf && <button onClick={() => readScans(bookRef.current!, pdf, page)}>다시 시도</button>}
         </p>
       )}
@@ -484,11 +497,17 @@ export default function Reader() {
             <div className="stack">
               <form className="stack" onSubmit={(e) => { e.preventDefault(); solveQuiz(); }}>
                 <textarea rows={6} style={{ width: '100%' }} value={quizText} onChange={(e) => setQuizText(e.target.value)} aria-label="퀴즈 문제"
+                  onPaste={(e) => { const f = [...e.clipboardData.files].find((x) => x.type.startsWith('image/')); if (f) { e.preventDefault(); quizFromImage(f); } }}
                   placeholder={'퀴즈 문제를 그대로 붙여 넣으세요. 여러 문제도 됩니다.\n1. Which organelle produces energy?\na) nucleus  b) mitochondria\n2. 기회비용이란?'} />
                 <div className="row">
                   <label className="row muted"><input type="checkbox" checked={quizAi} onChange={(e) => setQuizAi(e.target.checked)} /> AI가 정답과 근거도 찾기</label>
                   <button className="primary" disabled={!!busy || !quizText.trim()}>빠르게 찾기</button>
+                  <label className="button-like">
+                    문제 사진·캡처 넣기
+                    <input type="file" accept="image/*" className="visually-hidden" onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) quizFromImage(f); }} aria-label="문제 사진·캡처 넣기" />
+                  </label>
                 </div>
+                <p className="muted">화면 캡처는 이 칸에 바로 붙여 넣어도(Ctrl+V) 글자로 바뀝니다. 사진에서 읽은 글자는 틀릴 수 있으니 한 번 훑어보고 찾으세요.</p>
                 {ocr && <p className="error">스캔본 글자를 아직 읽는 중입니다({ocr.total - ocr.done}쪽 남음). 다 읽기 전에는 그 쪽들이 찾기에서 빠집니다.</p>}
                 <p className="muted">관련 쪽은 AI 없이 바로 보여 주고, AI 정답은 이어서 채워집니다. 문제는 번호(1. 2. …)나 빈 줄로 나누고, 한 번에 {MAX_QUIZ}문제까지. AI 답은 틀릴 수 있으니 [p.N]을 눌러 근거를 꼭 확인하세요.</p>
               </form>

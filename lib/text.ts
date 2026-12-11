@@ -116,8 +116,20 @@ export function ocrText(blocks: { paragraphs: { lines: OcrLine[] }[] }[]): strin
   return toParagraphs(lines);
 }
 
-/** A PDF page whose text layer is (nearly) empty: probably a scan, to be read by OCR. */
-export const needsOcr = (p: { text: string; ocr?: boolean }) => !p.ocr && p.text.replace(/\s/g, '').length < 30;
+/**
+ * Text layer that is not real text: fonts without a character map come out as symbols, private-use or replacement characters,
+ * or stray Chinese characters. Letters, Hangul and digits are normally most of a page, even one full of formulas.
+ */
+export function brokenText(text: string): boolean {
+  const chars = text.replace(/\s/g, '');
+  if (chars.length < 30) return false;
+  const good = (chars.match(/[A-Za-z0-9가-힣]/g) ?? []).length;
+  const junk = (chars.match(/[\uE000-\uF8FF\uFFFD\u0000-\u001F]/g) ?? []).length;
+  return good / chars.length < 0.5 || junk / chars.length > 0.1;
+}
+
+/** A PDF page to read by OCR: its text layer is (nearly) empty, as in a scan, or broken. */
+export const needsOcr = (p: { text: string; ocr?: boolean }) => !p.ocr && (p.text.replace(/\s/g, '').length < 30 || brokenText(p.text));
 
 /** Mostly Korean (more Hangul syllables than Latin letters): no need to translate. */
 export function isKorean(s: string): boolean {

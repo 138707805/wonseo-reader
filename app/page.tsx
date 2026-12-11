@@ -48,7 +48,10 @@ export default function Library() {
         await reload();
       } catch (e) {
         console.error(e);
-        update({ error: (e as Error).message || '읽을 수 없는 파일입니다.' });
+        const name = (e as Error).name;
+        update({ error: name === 'PasswordException' ? '암호가 걸린 PDF입니다. 암호를 푼 파일(인쇄 → PDF로 저장 등)로 다시 넣어 주세요.'
+          : name === 'InvalidPDFException' ? '손상됐거나 PDF가 아닌 파일입니다.'
+          : name === 'QuotaExceededError' ? '기기 저장 공간이 부족합니다. 안 쓰는 책을 지우고 다시 넣어 주세요.' : (e as Error).message || '읽을 수 없는 파일입니다.' });
       }
     }
   }
