@@ -119,6 +119,7 @@ try {
       keywords: 'photosynthesis, light, energy',
       glossary: 'Mitochondria => 미토콘드리아\nPhotosynthesis => 광합성\nnot a glossary line',
       word: '생산하다 (produce, 동사)\nextra line',
+      compare: '**방법:** 문헌 검토 [p.1]\n- 한계: 발췌에서 찾지 못함',
       ask: '광합성은 빛을 화학 에너지로 바꾸는 과정입니다 [#1 p.2]. 기회비용과도 연결됩니다 [#2 p.1].',
       explain: '1) 해석: 미토콘드리아는 세포의 에너지를 만든다.\n2) 핵심 어휘: **produce** 생산하다',
       quiz: '**정답:** b) mitochondria\n**근거:** "Mitochondria produce energy for the cell." [p.1]\n**설명:** 미토콘드리아가 세포의 에너지를 만듭니다.',
@@ -271,6 +272,33 @@ try {
   await page.getByRole('button', { name: 'BibTeX 파일' }).click();
   assert.equal((await bib).suggestedFilename(), 'smith2021cells.bib');
   await page.getByLabel('인용 형식').selectOption('apa');
+
+  // Related papers from OpenAlex (mocked): references with a free PDF link, citing papers, the list as RIS.
+  const oa = [];
+  await page.route('https://api.openalex.org/**', (route) => {
+    const u = route.request().url();
+    oa.push(u);
+    const w = (id, title, extra = {}) => ({ id: `https://openalex.org/${id}`, doi: `https://doi.org/10.1000/${id}`, display_name: title, publication_year: 2019,
+      authorships: [{ author: { display_name: 'Kim Lee' } }], cited_by_count: 3, open_access: { oa_url: null }, primary_location: { source: { display_name: 'Cell' } }, ...extra });
+    if (u.includes('/works/doi:')) return route.fulfill({ json: { ...w('W1', 'Cells and Energy'), doi: 'https://doi.org/10.1000/bio.2020.1', cited_by_count: 12, referenced_works_count: 2 } });
+    if (u.includes('filter=cited_by:W1&')) return route.fulfill({ json: { results: [w('W2', 'Older Paper', { open_access: { oa_url: 'https://example.org/old.pdf' } }), w('W3', 'Oldest Paper')] } });
+    if (u.includes('filter=cites:W1&')) return route.fulfill({ json: { results: [w('W4', 'Newer Paper')] } });
+    return route.fulfill({ status: 404, json: {} });
+  });
+  const related = page.getByRole('region', { name: '관련 논문' });
+  await related.getByRole('button', { name: 'OpenAlex에서 찾기' }).click();
+  await related.getByText('인용 12회').waitFor();
+  await related.getByRole('button', { name: '참고문헌 2' }).click();
+  await related.getByRole('link', { name: 'Older Paper' }).waitFor();
+  assert.equal(await related.locator('ol.papers li').count(), 2);
+  assert.equal(await related.getByRole('link', { name: '무료 PDF' }).getAttribute('href'), 'https://example.org/old.pdf');
+  await related.getByRole('button', { name: '이 논문을 인용한 논문 12' }).click();
+  await related.getByRole('link', { name: 'Newer Paper' }).waitFor();
+  const risList = page.waitForEvent('download');
+  await related.getByRole('button', { name: '이 목록 RIS 저장(Zotero)' }).click();
+  assert.match(readFileSync(await (await risList).path(), 'utf8'), /^TY {2}- JOUR\nAU {2}- Lee, Kim\nTI {2}- Newer Paper\nJO {2}- Cell\nPY {2}- 2019\nDO {2}- 10\.1000\/W4\nER {2}- $/);
+  assert.match(oa[0], /^https:\/\/api\.openalex\.org\/works\/doi:10\.1000\/bio\.2020\.1\?select=/);
+  assert.equal(oa.length, 3, 'one lookup and one list per kind opened, nothing else');
   if (shots) await page.screenshot({ path: join(shots, '3b-cite.png') });
   await selectPart('Mitochondria');
   await page.getByRole('button', { name: '인용 복사' }).click();
@@ -441,6 +469,32 @@ try {
   assert.equal(await page.getByRole('link', { name: 'Biology Basics' }).count(), 1, 'no duplicate book');
   await page.getByRole('link', { name: '그 책 열기' }).click();
   await page.getByText('해석한 장 2/2').or(page.getByRole('button', { name: '다시 해석' })).first().waitFor(); // its translations are there
+  await page.getByRole('link', { name: '← 서재' }).click();
+
+  // Comparison table across library papers: one AI call per paper on its pages, cells cite pages, saved rows are reused.
+  await page.getByRole('link', { name: '논문 비교표' }).click();
+  await page.getByLabel(/^Biology Basics \(Smith & Lee, 2021\)/).check();
+  await page.getByLabel(/^Economics 101/).check();
+  await page.getByLabel('비교 항목').fill('방법, 한계');
+  const cmpFrom = sent.length;
+  await page.getByRole('button', { name: /비교표 만들기/ }).click();
+  const bioRow = page.getByRole('row', { name: /Biology Basics/ });
+  await bioRow.getByRole('cell', { name: '문헌 검토 [1장]' }).waitFor();
+  await page.getByRole('row', { name: /Economics 101/ }).getByRole('cell', { name: '발췌에서 찾지 못함' }).waitFor();
+  const cmpSent = sent.slice(cmpFrom);
+  assert.deepEqual(cmpSent.map((b) => [b.task, b.question]), [['compare', '방법\n한계'], ['compare', '방법\n한계']]);
+  const bioSent = cmpSent.find((b) => b.text.includes('Mitochondria'));
+  assert.match(bioSent.text, /^\[p\.1\]\nCells are the basic unit/);
+  assert.ok(!bioSent.text.includes('banana'), 'hidden text never sent');
+  const cmpMd = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Markdown으로 저장' }).click();
+  assert.match(readFileSync(await (await cmpMd).path(), 'utf8'), /^\| 자료 \| 방법 \| 한계 \|\n\| --- \| --- \| --- \|\n\| (Biology Basics \(Smith & Lee, 2021\)|Economics 101) \| /);
+  if (shots) await page.screenshot({ path: join(shots, '5b-compare.png'), fullPage: true });
+  await page.getByRole('button', { name: /비교표 만들기/ }).click(); // same fields again: saved rows, no new AI call
+  await bioRow.getByRole('cell', { name: '문헌 검토 [1장]' }).waitFor();
+  assert.equal(sent.length, cmpFrom + 2);
+  await bioRow.getByRole('button', { name: '[1장]' }).click();
+  await page.locator('.original').getByText('Cells are the basic unit of life.').waitFor();
   await page.getByRole('link', { name: '← 서재' }).click();
 
   // A tab left open after a deploy says a newer version is live.

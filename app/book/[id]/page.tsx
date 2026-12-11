@@ -10,6 +10,7 @@ import { Rich } from '@/components/Rich';
 import { EngineSelect } from '@/components/EngineSelect';
 import { CitePanel } from '@/components/CitePanel';
 import { NotesPanel } from '@/components/NotesPanel';
+import { RelatedPanel } from '@/components/RelatedPanel';
 import { quote, inText, type Meta, type Style } from '@/lib/cite';
 import { sentenceAround, type Note, type Word } from '@/lib/study';
 import { saveFile } from '@/lib/save';
@@ -534,7 +535,7 @@ export default function Reader() {
         <section className="pane right">
           <div className="row" style={{ marginBottom: 8 }}><EngineSelect /></div>
           <div className="tabs" role="tablist">
-            {([['tr', '해석'], ['sum', '요약'], ['ask', '질문'], ['quiz', '퀴즈'], ['find', '찾기'], ['notes', `메모 ${notes.length + words.length || ''}`.trim()], ['cite', '인용'], ['hidden', `숨은 글자 ${allHidden.length}`]] as const).map(([t, label]) => (
+            {([['tr', '해석'], ['sum', '요약'], ['ask', '질문'], ['quiz', '퀴즈'], ['find', '찾기'], ['notes', `메모 ${notes.length + words.length || ''}`.trim()], ['cite', '인용·관련 논문'], ['hidden', `숨은 글자 ${allHidden.length}`]] as const).map(([t, label]) => (
               <button key={t} role="tab" aria-selected={tab === t} onClick={() => setTab(t)}>{label}</button>
             ))}
           </div>
@@ -703,7 +704,10 @@ export default function Reader() {
           )}
 
           {tab === 'cite' && meta !== undefined && (
-            <CitePanel book={book} meta={meta} onSave={saveMeta} style={citeStyle} onStyle={(s) => { setCiteStyle(s); localStorage.setItem('citeStyle', s); }} />
+            <div className="stack">
+              <CitePanel book={book} meta={meta} onSave={saveMeta} style={citeStyle} onStyle={(s) => { setCiteStyle(s); localStorage.setItem('citeStyle', s); }} />
+              <RelatedPanel doi={meta?.doi} />
+            </div>
           )}
 
           {tab === 'hidden' && (

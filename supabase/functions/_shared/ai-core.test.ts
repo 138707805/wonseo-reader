@@ -193,6 +193,8 @@ test('saved settings set the caps and the translation model (Haiku: no fallback,
   assert.equal(sent[1].body.model, 'claude-opus-5-5');
   await handle(req({ task: 'word', text: 'loom', context: 'Losses loom larger than gains.' }), deps());
   assert.equal(sent[2].body.model, 'claude-haiku-5-5', 'a word meaning is a light task');
+  await handle(req({ task: 'compare', question: '방법\n한계', text: '[p.1] x' }), deps());
+  assert.equal(sent[3].body.model, 'claude-haiku-5-5', 'a comparison row is a light task');
   const st = await (await handle(req(null), deps())).json();
   assert.equal(st.translateModel, 'claude-haiku-5-5');
   assert.deepEqual(st.translatePrice, { input: 0.1, output: 0.5 });

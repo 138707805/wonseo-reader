@@ -1,4 +1,4 @@
-export type AiTask = 'translate' | 'explain' | 'summarize' | 'keywords' | 'ask' | 'quiz' | 'glossary' | 'word';
+export type AiTask = 'translate' | 'explain' | 'summarize' | 'keywords' | 'ask' | 'quiz' | 'glossary' | 'word' | 'compare';
 export type Engine = 'claude' | 'groq';
 
 /** The AI proxy (Supabase Edge function): keys and per-IP allowances live there. */

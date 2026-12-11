@@ -68,7 +68,7 @@ async function loadSettings(deps: Deps): Promise<Settings> {
   return out;
 }
 /** Tasks on the cheaper translation model; questions, summaries, explanations and quiz answers stay on Opus. */
-const LIGHT = new Set(['translate', 'glossary', 'keywords', 'word']);
+const LIGHT = new Set(['translate', 'glossary', 'keywords', 'word', 'compare']);
 const CLAUDE_MAX_TOKENS = 6000; // a page's Korean translation is ~1,500-2,500 tokens; thinking (effort low) counts too
 const GROQ_MODEL = 'openai/gpt-oss-120b'; // own free daily quota, separate from gpt-oss-20b used by the other app on this key
 const MAX_TEXT = 24_000;
@@ -102,6 +102,10 @@ const TASKS: Record<string, string> = {
     'The student picked a word or short phrase (inside <book>) while reading the sentence in <context>. Give its meaning as used in that sentence, ' +
     'in Korean, on one short line in the form "뜻, 뜻 (품사)", e.g. for loom in "Losses loom larger": "크게 다가오다, 어렴풋이 나타나다 (동사)". ' +
     'Give the dictionary form in the parentheses too if the word is inflected. Do not repeat the word or translate the sentence.',
+  compare:
+    'The book text is excerpts of one paper or book, each starting with a tag like [p.12]. <question> lists the fields of a comparison table, one per line. ' +
+    'For each field write one or two Korean sentences using only the excerpts, ending with the tags of the excerpts used, like [p.3]. If the excerpts do not say, ' +
+    'write "발췌에서 찾지 못함". Output exactly one line per field, in the given order, as "field: content", and nothing else.',
   keywords:
     'The student asked a question (inside <question>) about a book that may be in English or Korean. Reply with only search keywords or short phrases likely to appear in the book, comma-separated: ' +
     'always 4-8 in English (translate Korean terms), then, if the question is in Korean, 2-4 in Korean.',
@@ -137,7 +141,7 @@ async function ipKey(req: Request): Promise<string> {
 const claudeOn = (env: Deps['env']) => !!env('ANTHROPIC_API_KEY') && /^\s*["']?true["']?\s*$/i.test(env('CLAUDE_ENABLED') ?? '');
 // Expected, not worst-case, cost of the next call: a translated page measured ~0.5 output tokens per input character (thinking
 // included); other answers are short. shortcut: a call can still cost up to max_tokens, so a cap can be passed by part of one call.
-const expectedOut = (task: string, chars: number) => Math.min(CLAUDE_MAX_TOKENS, task === 'translate' ? 1000 + chars * 0.6 : task === 'keywords' || task === 'word' ? 500 : task === 'quiz' || task === 'glossary' ? 1500 : 3000);
+const expectedOut = (task: string, chars: number) => Math.min(CLAUDE_MAX_TOKENS, task === 'translate' ? 1000 + chars * 0.6 : task === 'keywords' || task === 'word' ? 500 : task === 'quiz' || task === 'glossary' || task === 'compare' ? 1500 : 3000);
 const expectedCost = (task: string, chars: number, model: Model) => ((chars / 3 + 1500) * MODELS[model].input + expectedOut(task, chars) * MODELS[model].output) / 1e6;
 
 type Spend = { ipUsd: number; allUsd: number; groqDay: number; groqMonth: number };

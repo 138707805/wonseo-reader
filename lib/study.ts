@@ -34,6 +34,6 @@ export function notesMarkdown(title: string, notes: Note[], label: (p: number) =
   return out.join('\n');
 }
 
-const csvCell = (s: string) => (/[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s);
+export const csvCell = (s: string) => (/[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s);
 /** word,meaning,sentence rows: Anki and Quizlet both import this. */
 export const vocabCsv = (ws: Word[]) => ws.map((w) => [w.word, w.meaning, w.sentence].map(csvCell).join(',')).join('\n');
