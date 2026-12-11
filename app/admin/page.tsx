@@ -136,7 +136,7 @@ export default function AdminPage() {
                 <>
                   <p>Claude 플랫폼과 아직 연결되지 않았습니다. 연결하면 이번 달 API 비용(이 앱과 같은 키를 쓰는 다른 앱 포함)과 남은 잔액을 계산합니다.</p>
                   <ol className="muted">
-                    <li><a href="https://platform.claude.com/settings/admin-keys" target="_blank" rel="noreferrer">Claude Console의 Admin keys</a>에서 키를 만듭니다(조직 관리자만 가능, 개인 계정이면 먼저 조직 설정 필요).</li>
+                    <li><a href="https://platform.claude.com/settings/admin-keys" target="_blank" rel="noreferrer">Claude Console의 Admin keys</a>에서 키를 만듭니다. <b>sk-ant-admin</b>으로 시작해야 합니다(일반 API 키 sk-ant-api…는 안 됨). 조직 관리자만 만들 수 있고, 개인 계정이면 먼저 조직 설정이 필요합니다.</li>
                     <li><a href="https://supabase.com/dashboard/project/scsbabdqfvwhdocibuup/functions/secrets" target="_blank" rel="noreferrer">Supabase의 Edge Function Secrets</a>에 이름 <code>ANTHROPIC_ADMIN_KEY</code>로 그 키를 넣습니다. 키는 채팅에 붙여 넣지 마세요.</li>
                     <li>이 페이지를 새로고침합니다.</li>
                   </ol>
