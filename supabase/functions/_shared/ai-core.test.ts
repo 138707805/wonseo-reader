@@ -1,11 +1,14 @@
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { handle, LIMITS, type Row, type Store, type Engine } from './ai-core.ts';
+import { handle, DEFAULTS as LIMITS, type Row, type Store, type Engine, type Settings } from './ai-core.ts';
 
 const realFetch = globalThis.fetch;
 let sent: { url: string; body: any; headers: Headers }[] = [];
 let rows: Row[] = [];
 let env: Record<string, string> = {};
+let saved: unknown = {};
+let admins = new Set<string>();
+const tokens: Record<string, string> = { 'tok-admin': 'u-admin', 'tok-user': 'u-user' };
 const NOW = new Date('2026-12-11T09:00:00Z');
 
 const store: Store = {
@@ -16,11 +19,18 @@ const store: Store = {
       if (r) { r.requests += 1; r.cost_usd += cost; } else rows.push({ ...k, engine, requests: 1, cost_usd: cost });
     }
   },
+  async all(periods) { return rows.filter((r) => periods.includes(r.period)); },
+  async settings() { return saved; },
+  async saveSettings(s: Settings) { saved = s; },
+  async isAdmin(id) { return admins.has(id); },
 };
-const deps = () => ({ env: (k: string) => env[k], store, now: () => NOW });
+const deps = () => ({
+  env: (k: string) => env[k], store, now: () => NOW,
+  user: async (t: string) => (tokens[t] ? { id: tokens[t], email: `${tokens[t]}@x` } : null),
+});
 
 beforeEach(() => {
-  rows = []; sent = []; env = {};
+  rows = []; sent = []; env = {}; saved = {}; admins = new Set();
   globalThis.fetch = realFetch;
 });
 
@@ -159,4 +169,73 @@ test('a client-sent x-forwarded-for cannot dodge the per-IP count when cf-connec
   const mine = rows.filter((r) => r.who !== '*' && r.period === '2026-12');
   assert.equal(mine.length, 1);
   assert.equal(mine[0].requests, 2);
+});
+
+const adminReq = (body: object, token?: string) =>
+  new Request('http://x/wonseo-ai', { method: 'POST', headers: token ? { authorization: `Bearer ${token}` } : {}, body: JSON.stringify({ task: 'admin', ...body }) });
+
+test('saved settings set the caps and the translation model (Haiku: no fallback, its own price); other tasks stay on Opus', async () => {
+  env = { ANTHROPIC_API_KEY: 'k', GROQ_API_KEY: 'g', CLAUDE_ENABLED: 'true' };
+  saved = { ...LIMITS, translateModel: 'claude-haiku-5-5' };
+  mockFetch({ claude: claudeReply('번역', 1000, 2000) });
+  await handle(req({ task: 'translate', text: 'Cells.' }), deps());
+  assert.equal(sent[0].body.model, 'claude-haiku-5-5');
+  assert.equal(sent[0].body.fallbacks, undefined);
+  assert.doesNotMatch(sent[0].headers.get('anthropic-beta') ?? '', /fallback/);
+  assert.ok(Math.abs(usage('*', 'claude')!.cost_usd - (1000 * 0.1 + 2000 * 0.5) / 1e6) < 1e-12);
+  await handle(req({ task: 'summarize', text: 'Cells.' }), deps());
+  assert.equal(sent[1].body.model, 'claude-opus-5-5');
+  const st = await (await handle(req(null), deps())).json();
+  assert.equal(st.translateModel, 'claude-haiku-5-5');
+  assert.deepEqual(st.translatePrice, { input: 0.1, output: 0.5 });
+
+  saved = { ...LIMITS, claudeUsdPerIpMonth: 0 };
+  mockFetch({ claude: claudeReply('C'), groq: groqReply('G') });
+  assert.equal((await (await handle(req({ task: 'translate', text: 'a' }), deps())).json()).engine, 'groq');
+});
+
+test('a broken settings row cannot lift the caps', async () => {
+  saved = { claudeUsdPerIpMonth: 1e9, claudeUsdAllMonth: 'lots', groqPerIpDay: -1, translateModel: 'gpt-x' };
+  const st = await (await handle(req(null), deps())).json();
+  assert.deepEqual({ ...st.limits, translateModel: st.translateModel }, LIMITS);
+});
+
+test('expected-cost check: $0.10 left still translates a page (the old worst-case reserve of ~$0.13 refused it)', async () => {
+  env = { ANTHROPIC_API_KEY: 'k', GROQ_API_KEY: 'g', CLAUDE_ENABLED: 'true' };
+  rows.push({ period: '2026-12', who: '*', engine: 'claude', requests: 1, cost_usd: LIMITS.claudeUsdAllMonth - 0.1 });
+  mockFetch({ claude: claudeReply('C'), groq: groqReply('G') });
+  const r = await (await handle(req({ task: 'translate', text: 'x'.repeat(3500) }), deps())).json();
+  assert.equal(r.engine, 'claude');
+});
+
+test('admin API: login required, only admins, bounded saves, usage overview', async () => {
+  assert.equal((await handle(adminReq({ action: 'get' }), deps())).status, 401);
+  assert.equal((await handle(adminReq({ action: 'get' }, 'bad'), deps())).status, 401);
+  const denied = await handle(adminReq({ action: 'save', settings: { ...LIMITS, claudeUsdAllMonth: 50 } }, 'tok-user'), deps());
+  assert.equal(denied.status, 403);
+  assert.equal((await denied.json()).userId, 'u-user');
+  assert.deepEqual(saved, {}, 'a non-admin cannot save');
+
+  admins.add('u-admin');
+  rows.push(
+    { period: '2026-12', who: '*', engine: 'claude', requests: 3, cost_usd: 0.12 },
+    { period: '2026-12', who: 'aaaa', engine: 'claude', requests: 2, cost_usd: 0.08 },
+    { period: '2026-12', who: 'bbbb', engine: 'claude', requests: 1, cost_usd: 0.04 },
+    { period: '2026-12', who: 'bbbb', engine: 'groq', requests: 5, cost_usd: 0 },
+    { period: '2026-12-11', who: '*', engine: 'groq', requests: 4, cost_usd: 0 },
+  );
+  const got = await (await handle(adminReq({ action: 'get' }, 'tok-admin'), deps())).json();
+  assert.equal(got.email, 'u-admin@x');
+  assert.deepEqual(got.settings, LIMITS);
+  assert.equal(got.usage.claudeUsd, 0.12);
+  assert.equal(got.usage.groqToday, 4);
+  assert.equal(got.usage.ips, 2);
+  assert.deepEqual(got.usage.top.map((t: { who: string }) => t.who), ['aaaa', 'bbbb']);
+
+  assert.equal((await handle(adminReq({ action: 'save', settings: { ...LIMITS, claudeUsdAllMonth: 1000 } }, 'tok-admin'), deps())).status, 400);
+  assert.equal((await handle(adminReq({ action: 'save', settings: { ...LIMITS, translateModel: 'gpt' } }, 'tok-admin'), deps())).status, 400);
+  const ok = await (await handle(adminReq({ action: 'save', settings: { ...LIMITS, claudeUsdPerIpMonth: 3.333, claudeUsdAllMonth: 20, translateModel: 'claude-sonnet-5-5' } }, 'tok-admin'), deps())).json();
+  assert.equal(ok.settings.claudeUsdPerIpMonth, 3.33);
+  assert.equal(ok.settings.translateModel, 'claude-sonnet-5-5');
+  assert.equal((await (await handle(req(null), deps())).json()).limits.claudeUsdAllMonth, 20);
 });

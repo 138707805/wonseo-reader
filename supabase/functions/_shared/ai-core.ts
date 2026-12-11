@@ -1,5 +1,6 @@
 // AI proxy shared by the Supabase Edge function (Deno) and the Node tests. API keys stay on the server.
 // Public, no login: every IP gets a monthly allowance, and Claude (paid) also has a monthly cap for the whole app.
+// The allowances and the translation model are set on the admin page (Supabase Auth login + wonseo_admins).
 import Anthropic from '@anthropic-ai/sdk';
 
 export type Engine = 'claude' | 'groq';
@@ -7,19 +8,58 @@ export type Row = { period: string; who: string; engine: Engine; requests: numbe
 export interface Store {
   read(periods: string[], whos: string[]): Promise<Row[]>;
   add(keys: { period: string; who: string }[], engine: Engine, cost: number): Promise<void>;
+  /** Every usage row of these periods (admin overview). */
+  all(periods: string[]): Promise<Row[]>;
+  /** The saved settings JSON (may be partial or stale). */
+  settings(): Promise<unknown>;
+  saveSettings(s: Settings, by: string): Promise<void>;
+  isAdmin(userId: string): Promise<boolean>;
 }
-export type Deps = { env: (k: string) => string | undefined; store: Store; now?: () => Date };
+/** user(): the Supabase Auth user behind an access token, or null. */
+export type Deps = { env: (k: string) => string | undefined; store: Store; user: (token: string) => Promise<{ id: string; email?: string } | null>; now?: () => Date };
 
-/** Allowances. Claude is paid, so its caps are in USD and checked against the worst case of the next call. */
-export const LIMITS = {
-  claudeUsdPerIpMonth: 0.5,
-  claudeUsdAllMonth: 5,
-  groqPerIpDay: 100,
-  groqPerIpMonth: 1000,
+/** Claude models the admin can pick for translation. Prices in USD per million tokens. Haiku has no server-side fallback. */
+export const MODELS = {
+  'claude-opus-5-5': { label: 'Claude Opus 5.5 (최고 품질)', input: 4, output: 20, fallbacks: true },
+  'claude-sonnet-5-5': { label: 'Claude Sonnet 5.5 (중간 품질 · Opus의 절반 가격)', input: 2, output: 10, fallbacks: true },
+  'claude-haiku-5-5': { label: 'Claude Haiku 5.5 (가장 저렴 · Opus의 1/40)', input: 0.1, output: 0.5, fallbacks: false },
 } as const;
+export type Model = keyof typeof MODELS;
+const DEFAULT_MODEL: Model = 'claude-opus-5-5'; // explain, summarize, keywords and ask always use it
 
-const CLAUDE_MODEL = 'claude-opus-5-5';
-const CLAUDE_PRICE = { input: 4, output: 20 }; // USD per million tokens
+/** Allowances. Claude is paid, so its caps are in USD. */
+export type Settings = { claudeUsdPerIpMonth: number; claudeUsdAllMonth: number; groqPerIpDay: number; groqPerIpMonth: number; translateModel: Model };
+export const DEFAULTS: Settings = { claudeUsdPerIpMonth: 0.5, claudeUsdAllMonth: 5, groqPerIpDay: 100, groqPerIpMonth: 1000, translateModel: DEFAULT_MODEL };
+/** Ceilings the admin page cannot pass, so a typo cannot run up a big bill. */
+export const BOUNDS = { claudeUsdPerIpMonth: 20, claudeUsdAllMonth: 100, groqPerIpDay: 1000, groqPerIpMonth: 10000 } as const;
+type NumKey = keyof typeof BOUNDS;
+const NUM_KEYS = Object.keys(BOUNDS) as NumKey[];
+
+/** Strict check for a save from the admin page. */
+export function cleanSettings(raw: unknown): { ok: Settings } | { error: string } {
+  const r = (raw ?? {}) as Record<string, unknown>;
+  const out = { ...DEFAULTS };
+  for (const k of NUM_KEYS) {
+    const v = r[k];
+    if (typeof v !== 'number' || !Number.isFinite(v) || v < 0 || v > BOUNDS[k]) return { error: `${k}: 0에서 ${BOUNDS[k]} 사이의 숫자여야 합니다.` };
+    out[k] = k.startsWith('groq') ? Math.floor(v) : Math.round(v * 100) / 100;
+  }
+  if (typeof r.translateModel !== 'string' || !Object.hasOwn(MODELS, r.translateModel)) return { error: '알 수 없는 해석 모델입니다.' };
+  out.translateModel = r.translateModel as Model;
+  return { ok: out };
+}
+
+/** Saved settings with any missing or invalid key replaced by its default (a broken row must not lift the caps). */
+async function loadSettings(deps: Deps): Promise<Settings> {
+  const r = ((await deps.store.settings().catch(() => null)) ?? {}) as Record<string, unknown>;
+  const out = { ...DEFAULTS };
+  for (const k of NUM_KEYS) {
+    const v = r[k];
+    if (typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= BOUNDS[k]) out[k] = v;
+  }
+  if (typeof r.translateModel === 'string' && Object.hasOwn(MODELS, r.translateModel)) out.translateModel = r.translateModel as Model;
+  return out;
+}
 const CLAUDE_MAX_TOKENS = 6000; // a page's Korean translation is ~1,500-2,500 tokens; thinking (effort low) counts too
 const GROQ_MODEL = 'openai/gpt-oss-120b'; // own free daily quota, separate from gpt-oss-20b used by the other app on this key
 const MAX_TEXT = 24_000;
@@ -50,7 +90,7 @@ const TASKS: Record<string, string> = {
 const CORS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-  'Access-Control-Allow-Headers': 'content-type',
+  'Access-Control-Allow-Headers': 'content-type, authorization',
 };
 const json = (body: object, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...CORS } });
@@ -65,7 +105,10 @@ async function ipKey(req: Request): Promise<string> {
 
 /** Claude runs only with a key and the operator's switch CLAUDE_ENABLED=true (shared with the other app on this project). */
 const claudeOn = (env: Deps['env']) => !!env('ANTHROPIC_API_KEY') && /^\s*["']?true["']?\s*$/i.test(env('CLAUDE_ENABLED') ?? '');
-const worstCost = (chars: number) => ((chars / 3 + 1500) * CLAUDE_PRICE.input + CLAUDE_MAX_TOKENS * CLAUDE_PRICE.output) / 1e6;
+// Expected, not worst-case, cost of the next call: a translated page measured ~0.5 output tokens per input character (thinking
+// included); other answers are short. shortcut: a call can still cost up to max_tokens, so a cap can be passed by part of one call.
+const expectedOut = (task: string, chars: number) => Math.min(CLAUDE_MAX_TOKENS, task === 'translate' ? 1000 + chars * 0.6 : task === 'keywords' ? 500 : 3000);
+const expectedCost = (task: string, chars: number, model: Model) => ((chars / 3 + 1500) * MODELS[model].input + expectedOut(task, chars) * MODELS[model].output) / 1e6;
 
 type Spend = { ipUsd: number; allUsd: number; groqDay: number; groqMonth: number };
 
@@ -84,8 +127,8 @@ async function spend(deps: Deps, ip: string, month: string, day: string): Promis
   }
 }
 
-const claudeLeft = (s: Spend | null) => (s ? Math.max(0, Math.min(LIMITS.claudeUsdPerIpMonth - s.ipUsd, LIMITS.claudeUsdAllMonth - s.allUsd)) : 0);
-const groqLeft = (s: Spend | null) => (s ? Math.max(0, Math.min(LIMITS.groqPerIpDay - s.groqDay, LIMITS.groqPerIpMonth - s.groqMonth)) : LIMITS.groqPerIpDay);
+const claudeLeft = (s: Spend | null, c: Settings) => (s ? Math.max(0, Math.min(c.claudeUsdPerIpMonth - s.ipUsd, c.claudeUsdAllMonth - s.allUsd)) : 0);
+const groqLeft = (s: Spend | null, c: Settings) => (s ? Math.max(0, Math.min(c.groqPerIpDay - s.groqDay, c.groqPerIpMonth - s.groqMonth)) : c.groqPerIpDay);
 
 export async function handle(req: Request, deps: Deps): Promise<Response> {
   if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS });
@@ -93,20 +136,25 @@ export async function handle(req: Request, deps: Deps): Promise<Response> {
   const month = now.toISOString().slice(0, 7), day = now.toISOString().slice(0, 10);
   const ip = await ipKey(req);
   const groqOn = !!deps.env('GROQ_API_KEY');
+  const cfg = await loadSettings(deps);
 
   if (req.method === 'GET') {
     const s = await spend(deps, ip, month, day);
+    const { translateModel, ...limits } = cfg;
     return json({
-      claude: claudeOn(deps.env) && claudeLeft(s) >= worstCost(4000),
+      claude: claudeOn(deps.env) && claudeLeft(s, cfg) >= expectedCost('translate', 4000, translateModel),
       groq: groqOn,
-      claudeLeftUsd: Number(claudeLeft(s).toFixed(2)),
-      groqLeft: groqLeft(s),
-      limits: LIMITS,
+      claudeLeftUsd: Number(claudeLeft(s, cfg).toFixed(2)),
+      groqLeft: groqLeft(s, cfg),
+      limits,
+      translateModel,
+      translatePrice: { input: MODELS[translateModel].input, output: MODELS[translateModel].output },
     });
   }
   if (req.method !== 'POST') return fail('지원하지 않는 요청입니다.', 405);
 
   const body = await req.json().catch(() => null);
+  if (body?.task === 'admin') return admin(req, body, deps, month, day);
   const task = body?.task;
   const text = typeof body?.text === 'string' ? body.text : '';
   const question = typeof body?.question === 'string' ? body.question.slice(0, 1000) : '';
@@ -126,8 +174,9 @@ export async function handle(req: Request, deps: Deps): Promise<Response> {
   const s = await spend(deps, ip, month, day);
   let notice = '';
   if (body?.engine !== 'groq' && claudeOn(deps.env)) {
-    if (claudeLeft(s) >= worstCost(user.length + system.length)) {
-      const r = await claude(deps, system, user);
+    const model = task === 'translate' ? cfg.translateModel : DEFAULT_MODEL;
+    if (claudeLeft(s, cfg) >= expectedCost(task, user.length + system.length, model)) {
+      const r = await claude(deps, model, system, user);
       if (r.cost > 0) await deps.store.add([{ period: month, who: ip }, { period: month, who: '*' }], 'claude', r.cost).catch(() => {});
       if (r.text !== null) return json({ text: r.text, engine: 'claude' });
       notice = r.notice;
@@ -137,8 +186,8 @@ export async function handle(req: Request, deps: Deps): Promise<Response> {
   }
 
   if (!groqOn) return fail(notice || 'AI를 지금 쓸 수 없습니다.', 503);
-  if (groqLeft(s) <= 0) {
-    return fail(s && s.groqMonth >= LIMITS.groqPerIpMonth ? '이번 달 무료 AI 사용량을 다 썼습니다.' : '오늘 무료 AI 사용량을 다 썼습니다. 내일 다시 써 주세요.', 429);
+  if (groqLeft(s, cfg) <= 0) {
+    return fail(s && s.groqMonth >= cfg.groqPerIpMonth ? '이번 달 무료 AI 사용량을 다 썼습니다.' : '오늘 무료 AI 사용량을 다 썼습니다. 내일 다시 써 주세요.', 429);
   }
   const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
     method: 'POST',
@@ -156,20 +205,21 @@ export async function handle(req: Request, deps: Deps): Promise<Response> {
 }
 
 /** One Claude call. text null = not answered (notice says why); cost is what the call was billed, even when refused. */
-async function claude(deps: Deps, system: string, user: string): Promise<{ text: string | null; cost: number; notice: string }> {
+async function claude(deps: Deps, model: Model, system: string, user: string): Promise<{ text: string | null; cost: number; notice: string }> {
   const client = new Anthropic({ apiKey: deps.env('ANTHROPIC_API_KEY'), maxRetries: 1 });
+  const m = MODELS[model];
   try {
     const msg = await client.beta.messages.create({
-      model: CLAUDE_MODEL,
+      model,
       max_tokens: CLAUDE_MAX_TOKENS,
       system,
       messages: [{ role: 'user', content: user }],
       output_config: { effort: 'low' }, // reading help, not hard reasoning: fast and cheap
-      betas: ['server-side-fallback-2026-07-01'],
-      fallbacks: 'default', // a declined request is retried server-side on a fallback model
+      // a declined request is retried server-side on a fallback model (Haiku has none: it falls to Groq below)
+      ...(m.fallbacks ? { betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' as const } : {}),
     });
-    // shortcut: priced at Opus 5.5 rates even if a fallback model answered (fallbacks cost the same or less).
-    const cost = (msg.usage.input_tokens * CLAUDE_PRICE.input + msg.usage.output_tokens * CLAUDE_PRICE.output) / 1e6;
+    // shortcut: priced at the chosen model's rates even if a fallback model answered (fallbacks cost the same or less).
+    const cost = (msg.usage.input_tokens * m.input + msg.usage.output_tokens * m.output) / 1e6;
     if (msg.stop_reason === 'refusal') return { text: null, cost, notice: 'Claude가 이 부분을 처리하지 않아 무료 엔진(Groq)으로 처리했습니다.' };
     const text = msg.content.flatMap((b) => (b.type === 'text' ? [b.text] : [])).join('').trim();
     return { text: msg.stop_reason === 'max_tokens' ? `${text}\n\n(답이 길어 일부가 잘렸습니다)` : text, cost, notice: '' };
@@ -177,4 +227,45 @@ async function claude(deps: Deps, system: string, user: string): Promise<{ text:
     if (e instanceof Anthropic.APIError) return { text: null, cost: 0, notice: 'Claude를 지금 쓸 수 없어 무료 엔진(Groq)으로 처리했습니다.' };
     throw e;
   }
+}
+
+/** Admin API: POST {task:'admin', action:'get'|'save', settings?} with the admin's Supabase access token. */
+async function admin(req: Request, body: Record<string, unknown>, deps: Deps, month: string, day: string): Promise<Response> {
+  const token = req.headers.get('authorization')?.match(/^Bearer\s+(\S+)$/)?.[1];
+  if (!token) return fail('로그인이 필요합니다.', 401);
+  const user = await deps.user(token).catch(() => null);
+  if (!user) return fail('로그인이 만료되었습니다. 다시 로그인해 주세요.', 401);
+  if (!(await deps.store.isAdmin(user.id).catch(() => false))) return json({ error: '관리자 권한이 없는 계정입니다.', userId: user.id, email: user.email ?? '' }, 403);
+  if (body.action === 'save') {
+    const c = cleanSettings(body.settings);
+    if ('error' in c) return fail(c.error, 400);
+    await deps.store.saveSettings(c.ok, user.id);
+  } else if (body.action !== 'get') return fail('알 수 없는 요청입니다.', 400);
+
+  const rows = await deps.store.all([month, day]).catch(() => [] as Row[]);
+  const total = (period: string, engine: Engine) => rows.find((r) => r.period === period && r.who === '*' && r.engine === engine);
+  const ips = new Map<string, { who: string; claudeUsd: number; claudeRequests: number; groqRequests: number }>();
+  for (const r of rows) {
+    if (r.period !== month || r.who === '*') continue;
+    const e = ips.get(r.who) ?? { who: r.who, claudeUsd: 0, claudeRequests: 0, groqRequests: 0 };
+    if (r.engine === 'claude') { e.claudeUsd += Number(r.cost_usd); e.claudeRequests += r.requests; } else e.groqRequests += r.requests;
+    ips.set(r.who, e);
+  }
+  const top = [...ips.values()].sort((a, b) => b.claudeUsd - a.claudeUsd || b.groqRequests - a.groqRequests).slice(0, 20);
+  return json({
+    email: user.email ?? '',
+    settings: await loadSettings(deps),
+    defaults: DEFAULTS,
+    bounds: BOUNDS,
+    models: Object.fromEntries(Object.entries(MODELS).map(([id, m]) => [id, { label: m.label, input: m.input, output: m.output }])),
+    usage: {
+      month,
+      claudeUsd: Number(total(month, 'claude')?.cost_usd ?? 0),
+      claudeRequests: total(month, 'claude')?.requests ?? 0,
+      groqRequests: total(month, 'groq')?.requests ?? 0,
+      groqToday: total(day, 'groq')?.requests ?? 0,
+      ips: ips.size,
+      top,
+    },
+  });
 }

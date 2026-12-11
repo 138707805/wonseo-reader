@@ -53,13 +53,13 @@ export function toParagraphs(lines: Line[]): string {
 
 /**
  * Rough Claude cost of translating pages, from a measured page (3,674 chars: ~1,200 tokens in, ~1,840 out incl. thinking, $0.041).
- * Korean and empty pages are not translated, so they are not counted. Prices must match CLAUDE_PRICE in ai-core.ts.
+ * Korean and empty pages are not translated, so they are not counted. price: the translation model's (from the proxy status), Opus by default.
  */
-export function translateEstimate(texts: string[]) {
+export function translateEstimate(texts: string[], price = { input: 4, output: 20 }) {
   const ts = texts.filter((t) => t.trim() && !isKorean(t));
   const chars = ts.reduce((n, t) => n + t.length, 0);
   const input = chars / 4 + 300 * ts.length, output = chars / 2;
-  return { pages: ts.length, tokens: Math.round(input + output), claudeUsd: (input * 4 + output * 20) / 1e6 };
+  return { pages: ts.length, tokens: Math.round(input + output), claudeUsd: (input * price.input + output * price.output) / 1e6 };
 }
 
 export const fmtTokens = (n: number) => (n >= 10_000 ? `${(n / 10_000).toFixed(1).replace(/\.0$/, '')}만` : n.toLocaleString('ko-KR'));

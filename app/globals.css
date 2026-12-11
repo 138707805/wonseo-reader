@@ -57,3 +57,8 @@ mark { background: var(--mark); color: inherit; }
   .reader[data-pane=left] .right, .reader[data-pane=right] .left { display: none; }
   .title { max-width: 60vw; }
 }
+table { border-collapse: collapse; width: 100%; font-size: 14px; }
+th, td { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--line); }
+.field { display: grid; gap: 4px; }
+.field > input, .field > select { max-width: 100%; min-width: 0; }
+.field > select { width: 100%; }

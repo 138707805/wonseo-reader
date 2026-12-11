@@ -4,6 +4,18 @@ export type Engine = 'claude' | 'groq';
 /** The AI proxy (Supabase Edge function): keys and per-IP allowances live there. */
 export const AI_URL = process.env.NEXT_PUBLIC_AI_URL || 'https://scsbabdqfvwhdocibuup.supabase.co/functions/v1/wonseo-ai';
 
+export type Price = { input: number; output: number }; // USD per million tokens
+export type Status = { claude: boolean; groq: boolean; claudeLeftUsd: number; groqLeft: number; translateModel?: string; translatePrice?: Price };
+
+let status: Promise<Status> | null = null;
+/** The proxy's status: engines, allowance left, the translation model's price. fresh=true after a call may have changed it. */
+export function getStatus(fresh = false): Promise<Status> {
+  if (fresh || !status) {
+    status = fetch(AI_URL).then((r) => r.json()).catch(() => ({ claude: false, groq: false, claudeLeftUsd: 0, groqLeft: 0 }));
+  }
+  return status;
+}
+
 export const getEngine = (): Engine | '' => (localStorage.getItem('engine') as Engine) || '';
 export const setEngine = (e: Engine) => localStorage.setItem('engine', e);
 

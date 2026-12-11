@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { all, deleteBook, put, type Book } from '@/lib/db';
 import { fmtTokens, fmtUsd, searchPages, translateEstimate, type Hit } from '@/lib/text';
 import { EngineSelect } from '@/components/EngineSelect';
+import { getStatus, type Price } from '@/lib/ai';
 
 type Job = { name: string; done: number; total: number; error?: string };
 
@@ -12,6 +13,8 @@ export default function Library() {
   const [jobs, setJobs] = useState<Job[]>([]);
   const [query, setQuery] = useState('');
   const [over, setOver] = useState(false);
+  const [price, setPrice] = useState<Price>();
+  useEffect(() => { getStatus().then((s) => setPrice(s.translatePrice)); }, []);
 
   const reload = () => all<Book>('books').then((bs) => setBooks(bs.sort((a, b) => b.addedAt - a.addedAt)));
   useEffect(() => {
@@ -118,7 +121,7 @@ export default function Library() {
             const hidden = b.pages.reduce((n, p) => n + p.hidden.length, 0);
             const last = Number(localStorage.getItem(`last:${b.id}`)) || 1;
             const scanned = b.pages.filter((p) => !p.text).length;
-            const est = translateEstimate(b.pages.map((p) => p.text));
+            const est = translateEstimate(b.pages.map((p) => p.text), price);
             return (
               <article key={b.id} className="card book">
                 <h3><Link href={`/book/${b.id}?p=${last}`}>{b.title}</Link></h3>
@@ -141,6 +144,7 @@ export default function Library() {
           })}
         </section>
       )}
+      <footer className="muted" style={{ marginTop: 24, fontSize: 13 }}><Link href="/admin">관리자</Link></footer>
     </main>
   );
 }

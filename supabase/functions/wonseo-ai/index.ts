@@ -25,6 +25,36 @@ const store: Store = {
     });
     if (!r.ok) throw new Error(`usage add ${r.status}`);
   },
+  async all(periods) {
+    const r = await fetch(`${BASE}/rest/v1/wonseo_usage?select=period,who,engine,requests,cost_usd&period=${list(periods)}`, { headers: headers() });
+    if (!r.ok) throw new Error(`usage all ${r.status}`);
+    return r.json();
+  },
+  async settings() {
+    const r = await fetch(`${BASE}/rest/v1/wonseo_settings?id=eq.1&select=settings`, { headers: headers() });
+    if (!r.ok) throw new Error(`settings read ${r.status}`);
+    return (await r.json())[0]?.settings ?? {};
+  },
+  async saveSettings(settings, by) {
+    const r = await fetch(`${BASE}/rest/v1/wonseo_settings?id=eq.1`, {
+      method: 'PATCH', headers: headers(), body: JSON.stringify({ settings, updated_by: by, updated_at: new Date().toISOString() }),
+    });
+    if (!r.ok) throw new Error(`settings save ${r.status}`);
+  },
+  async isAdmin(userId) {
+    if (!/^[0-9a-f-]{36}$/i.test(userId)) return false;
+    const r = await fetch(`${BASE}/rest/v1/wonseo_admins?user_id=eq.${userId}&select=user_id`, { headers: headers() });
+    if (!r.ok) throw new Error(`admins read ${r.status}`);
+    return (await r.json()).length > 0;
+  },
 };
 
-Deno.serve((req) => handle(req, { env: (k) => Deno.env.get(k), store }));
+/** Ask Supabase Auth who owns this access token (it checks the signature and expiry). */
+async function user(token: string) {
+  const r = await fetch(`${BASE}/auth/v1/user`, { headers: { apikey: headers().apikey, Authorization: `Bearer ${token}` } });
+  if (!r.ok) return null;
+  const u = await r.json();
+  return typeof u?.id === 'string' ? { id: u.id as string, email: u.email as string | undefined } : null;
+}
+
+Deno.serve((req) => handle(req, { env: (k) => Deno.env.get(k), store, user }));

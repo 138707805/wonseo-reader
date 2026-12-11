@@ -16,15 +16,19 @@
   그 프로젝트의 서버 비밀값 `GROQ_API_KEY`·`ANTHROPIC_API_KEY`·`CLAUDE_ENABLED`를 그대로 씀. 키는 브라우저로 나가지 않음.
 - 엔진: **Claude Opus 5.5**(기본, effort low, 거절 시 서버 측 대체 모델) / **Groq gpt-oss-120b**(무료).
   `CLAUDE_ENABLED`가 true가 아니면 Claude는 꺼짐(다른 앱과 같은 비상 스위치).
-- **공개(비밀번호 없음) + 사용 한도** (`supabase/functions/_shared/ai-core.ts`의 `LIMITS`):
+- **공개(비밀번호 없음) + 사용 한도** — 한도와 해석 모델은 **관리자 페이지 `/admin`**에서 바꿈(표 `wonseo_settings`, 처음 값은 `ai-core.ts`의 `DEFAULTS`):
 
-  | 엔진 | IP당 | 앱 전체 |
-  |---|---|---|
-  | Claude (유료) | 월 $0.50 | 월 $5 |
-  | Groq (무료) | 하루 100회 · 월 1,000회 | Groq 무료 한도 |
+  | 엔진 | IP당 (처음 값) | 앱 전체 (처음 값) | 관리자 페이지 최대 |
+  |---|---|---|---|
+  | Claude (유료) | 월 $0.50 | 월 $5 | IP당 $20 · 전체 $100 |
+  | Groq (무료) | 하루 100회 · 월 1,000회 | Groq 무료 한도 | 하루 1,000회 · 월 10,000회 |
 
-  Claude 한도는 다음 호출의 최악 비용으로 미리 검사. 한도 초과·Claude 오류·거절이면 Groq로 자동 처리하고 화면에 알림.
+  해석 모델은 Opus 5.5 / Sonnet 5.5 / Haiku 5.5 중 선택(질문·요약·선택 해석은 항상 Opus). Claude 한도는 다음 호출의 예상 비용으로 검사
+  (호출 하나가 예상보다 비싸면 한도를 그만큼 넘을 수 있음). 한도 초과·Claude 오류·거절이면 Groq로 자동 처리하고 화면에 알림.
   사용량은 표 `wonseo_usage`(IP는 SHA-256 해시 앞 16자만, `cf-connecting-ip` 기준)에 기록.
+- **관리자 로그인**: Supabase Auth 이메일 링크(무료 요금제 기본 메일은 코드 없이 링크만 보냄). 링크가 `/admin#access_token=…`으로 돌아오면
+  브라우저에 세션을 저장. 관리자 여부는 Edge 함수가 토큰을 Auth에 확인한 뒤 표 `wonseo_admins`로 판단.
+  관리자 추가: 그 계정으로 한 번 로그인(화면에 계정 ID가 보임) → SQL `insert into wonseo_admins (user_id) values ('<계정 ID>');`
 - 숨은 글자 감지(PDF): 쪽을 그려 각 글자 상자 안에 실제로 잉크가 있는지(밝기 차이) 확인 → 색·투명·가림·보이지 않음 모드를 한 번에 잡음.
 - 한글(`lib/hwp.ts`, 라이브러리 없이 브라우저에서): HWP 5.0(OLE 복합 파일 + zlib 레코드)과 HWPX(zip + XML)에서 본문·표·각주 글자를 뽑고,
   글자색을 글자 음영 → 표 칸 배경 → 쪽 배경과 비교. 쪽 나눔은 한글에 저장된 줄 위치(vertpos)로 계산. 시험 파일은 `tests/fixtures/`.

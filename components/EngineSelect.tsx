@@ -1,8 +1,6 @@
 'use client';
 import { useEffect, useState } from 'react';
-import { AI_URL, getEngine, setEngine, type Engine } from '@/lib/ai';
-
-type Status = { claude: boolean; groq: boolean; claudeLeftUsd: number; groqLeft: number };
+import { getEngine, getStatus, setEngine, type Engine, type Status } from '@/lib/ai';
 
 /** AI engine picker with this month's remaining allowance; also shows the server's notices (e.g. switched to Groq). */
 export function EngineSelect() {
@@ -10,15 +8,15 @@ export function EngineSelect() {
   const [engine, setLocal] = useState<Engine | ''>('');
   const [notice, setNotice] = useState('');
 
-  const refresh = () => fetch(AI_URL).then((r) => r.json()).then((s: Status) => {
+  const refresh = (fresh = false) => getStatus(fresh).then((s) => {
     setStatus(s);
     const saved = getEngine();
     setLocal(saved && s[saved] ? saved : s.claude ? 'claude' : s.groq ? 'groq' : '');
-  }).catch(() => setStatus({ claude: false, groq: false, claudeLeftUsd: 0, groqLeft: 0 }));
+  });
 
   useEffect(() => {
     refresh();
-    const onNotice = (e: Event) => { setNotice((e as CustomEvent<string>).detail); refresh(); };
+    const onNotice = (e: Event) => { setNotice((e as CustomEvent<string>).detail); refresh(true); };
     addEventListener('ai-notice', onNotice);
     return () => removeEventListener('ai-notice', onNotice);
   }, []);

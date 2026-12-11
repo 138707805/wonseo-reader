@@ -55,6 +55,26 @@ for (let i = 0; ; i++) {
   await new Promise((r) => setTimeout(r, 500));
 }
 
+/** Mocked admin API: tok-admin is an admin, tok-user is a signed-in non-admin. */
+function adminReply(auth, body) {
+  if (auth === 'Bearer tok-user') return { status: 403, json: { error: '관리자 권한이 없는 계정입니다.', userId: 'u-user', email: 'user@example.com' } };
+  if (auth !== 'Bearer tok-admin') return { status: 401, json: { error: '로그인이 필요합니다.' } };
+  const defaults = { claudeUsdPerIpMonth: 0.5, claudeUsdAllMonth: 5, groqPerIpDay: 100, groqPerIpMonth: 1000, translateModel: 'claude-opus-5-5' };
+  return { json: {
+    email: 'admin@example.com',
+    settings: body.action === 'save' ? body.settings : defaults,
+    defaults,
+    bounds: { claudeUsdPerIpMonth: 20, claudeUsdAllMonth: 100, groqPerIpDay: 1000, groqPerIpMonth: 10000 },
+    models: {
+      'claude-opus-5-5': { label: 'Claude Opus 5.5 (최고 품질)', input: 4, output: 20 },
+      'claude-sonnet-5-5': { label: 'Claude Sonnet 5.5', input: 2, output: 10 },
+      'claude-haiku-5-5': { label: 'Claude Haiku 5.5', input: 0.1, output: 0.5 },
+    },
+    usage: { month: '2026-12', claudeUsd: 0.12, claudeRequests: 3, groqRequests: 5, groqToday: 4, ips: 2,
+      top: [{ who: 'aaaa', claudeUsd: 0.08, claudeRequests: 2, groqRequests: 0 }, { who: 'bbbb', claudeUsd: 0.04, claudeRequests: 1, groqRequests: 5 }] },
+  } };
+}
+
 // A UTF-8 locale lets Chromium on Linux keep a Korean download name (containers often have none).
 const browser = await chromium.launch({ env: { ...process.env, LANG: 'C.UTF-8', LC_ALL: 'C.UTF-8' } });
 try {
@@ -65,6 +85,7 @@ try {
     if (route.request().method() === 'GET') return route.fulfill({ json: { claude: true, groq: true, claudeLeftUsd: 0.5, groqLeft: 100 } });
     const body = route.request().postDataJSON();
     sent.push(body);
+    if (body.task === 'admin') return route.fulfill(adminReply(route.request().headers().authorization, body));
     const replies = {
       translate: '세포는 생명의 기본 단위입니다.\n\n미토콘드리아는 에너지를 만듭니다.',
       summarize: '- 세포는 생명의 기본 단위다 [p.1]\n- 광합성은 빛을 화학 에너지로 바꾼다 [p.2]',
@@ -182,7 +203,7 @@ try {
   await page.getByRole('link', { name: '← 서재' }).click();
   await page.getByText('Economics 101', { exact: true }).waitFor();
   await page.locator('input[type=file]').setInputFiles(['tests/fixtures/hidden.hwp', 'tests/fixtures/hidden.hwpx']);
-  await page.getByRole('link', { name: 'hidden', exact: true }).first().waitFor({ timeout: 30000 });
+  await page.getByRole('link', { name: 'hidden', exact: true }).nth(1).waitFor({ timeout: 30000 }); // both files read
   assert.equal(await page.getByRole('link', { name: 'hidden', exact: true }).count(), 2);
   assert.equal(await page.getByText('숨은 글자 2곳').count(), 2);
   // hidden.hwpx is Korean (no translation, no estimate); hidden.hwp's visible text is Latin letters ("GHI LMN …"), so it gets one.
@@ -217,6 +238,37 @@ try {
   await phone.getByRole('button', { name: '해석·도구' }).click();
   await phone.getByRole('tab', { name: '해석' }).waitFor();
   if (shots) await phone.screenshot({ path: join(shots, '5-phone.png') });
+
+  // Admin page: email link login, usage, settings (Supabase Auth and the admin API are mocked; the API is tested in ai-core.test.ts).
+  const otp = [];
+  await page.route('**/auth/v1/otp**', (route) => { otp.push(route.request().url()); return route.fulfill({ json: {} }); });
+  await page.route('**/auth/v1/logout', (route) => route.fulfill({ status: 204 }));
+  await page.goto(`${base}/admin`);
+  await page.getByLabel('관리자 이메일').fill('admin@example.com');
+  await page.getByRole('button', { name: '로그인 링크 받기' }).click();
+  await page.getByText('admin@example.com로 로그인 링크를 보냈습니다').waitFor();
+  assert.match(decodeURIComponent(otp[0]), /redirect_to=http:\/\/localhost:\d+\/admin/);
+  const linkBack = (token) => `${base}/admin#access_token=${token}&refresh_token=r&expires_in=3600&expires_at=${Math.floor(Date.now() / 1000) + 3600}&type=magiclink`;
+  await page.goto('about:blank'); // the email link opens a fresh page
+  await page.goto(linkBack('tok-user'));
+  await page.getByText('이 계정(user@example.com)은 아직 관리자로 지정되지 않았습니다.').waitFor();
+  await page.getByText('u-user').waitFor();
+  await page.getByRole('button', { name: '로그아웃' }).click();
+  await page.getByLabel('관리자 이메일').waitFor();
+  await page.goto('about:blank');
+  await page.goto(linkBack('tok-admin'));
+  const usageBox = page.getByRole('region', { name: '이번 달 사용량' });
+  await usageBox.getByText('$0.12').waitFor();
+  assert.equal(await usageBox.locator('tbody tr').count(), 2);
+  assert.equal(new URL(page.url()).hash, '', 'tokens are removed from the address bar');
+  await page.getByLabel('해석에 쓸 Claude 모델').selectOption('claude-haiku-5-5');
+  await page.getByLabel(/Claude 한도 \(IP 하나당/).fill('3');
+  await page.getByText(/IP 하나당 한 달 약 \d+쪽/).waitFor();
+  await page.getByRole('button', { name: '저장' }).click();
+  await page.getByText('저장했습니다.').waitFor();
+  const save = sent.findLast((b) => b.task === 'admin' && b.action === 'save');
+  assert.deepEqual(save.settings, { claudeUsdPerIpMonth: 3, claudeUsdAllMonth: 5, groqPerIpDay: 100, groqPerIpMonth: 1000, translateModel: 'claude-haiku-5-5' });
+  if (shots) await page.screenshot({ path: join(shots, '6-admin.png'), fullPage: true });
 
   console.log('E2E OK');
 } finally {
