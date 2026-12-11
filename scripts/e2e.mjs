@@ -55,6 +55,17 @@ writeFileSync(bookC, makePdf([
 const bookB = join(dir, 'Economics 101.pdf');
 writeFileSync(bookB, makePdf([lines(720, ['Opportunity cost is the value of the next best', 'alternative. Energy prices affect it.'])]));
 
+// Two columns stored row by row (left line, right line, ...), then a copyright page and a reference list.
+const bookD = join(dir, 'Two Columns.pdf');
+const L2 = ['Left column sentence one begins the first', 'argument about signals and noise in groups.', 'It continues here with more words to read.', 'The left column ends its paragraph now.'];
+const R2 = ['Right column opens a different topic about', 'budgets and the cost of collecting data.', 'Its second sentence follows on this line.', 'The right column also ends its paragraph.'];
+writeFileSync(bookD, makePdf([
+  L2.map((l, i) => `BT /F1 11 Tf 50 ${700 - i * 14} Td (${l}) Tj ET\nBT /F1 11 Tf 310 ${700 - i * 14} Td (${R2[i]}) Tj ET`).join('\n'),
+  lines(720, ['Copyright', 'First published in 2024 by Example Press', 'All rights reserved. No part of this book may be reproduced.']),
+  lines(720, ['References', '[1] Smith, A., and Jones, B. 2019. Signals and noise. Journal of Forecasting 38, 101-118.', '[2] Tetlock, P. E. 2005. Expert Political Judgment. Princeton University Press.',
+    '[3] Lee, K., Park, S. 2021. Dissent as information. Management Science 67, 2201-2219.', '[4] Brown, C. 2018. Team learning. Oxford University Press.']),
+]));
+
 const port = 3999;
 const server = spawn(process.execPath, ['node_modules/next/dist/bin/next', 'start', '-p', String(port)], { stdio: 'inherit', env: process.env });
 const base = `http://localhost:${port}`;
@@ -106,6 +117,7 @@ try {
       translate: '세포는 생명의 기본 단위입니다.\n\n미토콘드리아는 에너지를 만듭니다.',
       summarize: '- 세포는 생명의 기본 단위다 [p.1]\n- 광합성은 빛을 화학 에너지로 바꾼다 [p.2]',
       keywords: 'photosynthesis, light, energy',
+      glossary: 'Mitochondria => 미토콘드리아\nPhotosynthesis => 광합성\nnot a glossary line',
       ask: '광합성은 빛을 화학 에너지로 바꾸는 과정입니다 [#1 p.2]. 기회비용과도 연결됩니다 [#2 p.1].',
       explain: '1) 해석: 미토콘드리아는 세포의 에너지를 만든다.\n2) 핵심 어휘: **produce** 생산하다',
       quiz: '**정답:** b) mitochondria\n**근거:** "Mitochondria produce energy for the cell." [p.1]\n**설명:** 미토콘드리아가 세포의 에너지를 만듭니다.',
@@ -139,6 +151,9 @@ try {
   await page.getByRole('button', { name: '1장 해석하기' }).click();
   await page.getByText('세포는 생명의 기본 단위입니다.').waitFor();
   const tr = sent.find((b) => b.task === 'translate');
+  assert.ok(sent.findIndex((b) => b.task === 'glossary') < sent.indexOf(tr), 'the book glossary is made before its first translation');
+  assert.equal(tr.glossary, 'Mitochondria => 미토콘드리아', 'only the glossary terms on this page are sent');
+  assert.match(tr.context, /^\[start of the next page\] Photosynthesis turns light/, 'the next page start is sent for a sentence cut at the edge');
   assert.equal(tr.engine, undefined, 'no choice yet: server default (Claude)');
   assert.ok(tr.text.includes('Mitochondria') && !tr.text.includes('banana'), 'hidden text never sent to AI');
   if (shots) await page.screenshot({ path: join(shots, '2-reader.png') });
@@ -309,6 +324,21 @@ try {
   await page.getByRole('link', { name: '← 서재' }).click();
   await page.getByText('Economics 101', { exact: true }).waitFor();
   assert.equal(await page.getByText(/스캔본: 글자 읽기 전/).count(), 0);
+  // A page stored row by row across two columns reads column by column; range translation skips copyright and reference pages.
+  await page.locator('input[type=file]').setInputFiles(bookD);
+  await page.getByRole('link', { name: 'Two Columns' }).click();
+  assert.match(await page.locator('.original').innerText({ timeout: 30000 }), /^Left column sentence one begins the first argument[\s\S]*The left column ends its paragraph now\.\s+Right column opens a different topic[\s\S]*also ends its paragraph\./);
+  await page.getByLabel('해석 시작 장').fill('1');
+  await page.getByLabel('해석 끝 장').fill('3');
+  const rangeFrom = sent.length;
+  await page.getByRole('button', { name: '범위 해석' }).click();
+  await page.getByText('건너뛴 장: 판권 1장, 참고문헌 1장 (필요하면 그 장에서 따로 해석)').waitFor();
+  await page.getByText('해석한 장 1/3').waitFor();
+  const rangeSent = sent.slice(rangeFrom).filter((b) => b.task === 'translate');
+  assert.equal(rangeSent.length, 1);
+  assert.match(rangeSent[0].text, /^Left column/);
+  await page.getByRole('link', { name: '← 서재' }).click();
+
   // The same file again opens the copy that has its translations instead of adding an empty duplicate.
   await page.locator('input[type=file]').setInputFiles(bookA);
   await page.getByText(/이미 서재에 있는 책이라 새로 넣지 않았습니다/).waitFor({ timeout: 30000 });

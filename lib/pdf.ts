@@ -2,7 +2,7 @@
 import * as pdfjs from 'pdfjs-dist';
 import type { TextItem } from 'pdfjs-dist/types/src/display/api';
 import type { Hidden, Page } from './db';
-import { edgeKey, edgeRepeats, hiddenReason, inkContrast, pageNumberIn, stripZeroWidth, toParagraphs, type Line } from './text';
+import { columnOrder, edgeKey, edgeRepeats, hiddenReason, inkContrast, pageNumberIn, stripZeroWidth, toParagraphs, type Line } from './text';
 
 pdfjs.GlobalWorkerOptions.workerSrc = new URL('pdfjs-dist/build/pdf.worker.min.mjs', import.meta.url).toString();
 
@@ -46,15 +46,17 @@ export async function readPages(pdf: Pdf, onProgress: (done: number) => void): P
         }
       }
       const str = stripZeroWidth(it.str);
-      if (cur && Math.abs(cur.y - y) > fontH * 0.5 && str.trim()) { lines.push(cur); cur = null; }
-      if (!cur) cur = { text: '', y, h: fontH, x, x1: x };
+      // Same row but far to the right: a column gutter (or a page number set far right); columnOrder decides which.
+      const gutter: boolean = !!cur && !!str.trim() && Math.abs(cur.y - y) <= fontH * 0.5 && x - cur.x1! > fontH * 2.5;
+      if (cur && ((Math.abs(cur.y - y) > fontH * 0.5 && str.trim()) || gutter)) { lines.push(cur); cur = null; }
+      if (!cur) cur = { text: '', y, h: fontH, x, x1: x, ...(gutter ? { split: true } : {}) };
       cur.text += str;
       if (str.trim()) { cur.x1 = Math.max(cur.x1!, x + it.width); cur.h = Math.max(cur.h, fontH); } // a leading superscript must not set the size
       if (it.hasEOL) { lines.push(cur); cur = null; }
     }
     if (cur) lines.push(cur);
     const margin = (top - bottom) * 0.08;
-    raw.push({ lines: lines.map((l) => ({ ...l, edge: l.y > top - margin || l.y < bottom + margin })), hidden });
+    raw.push({ lines: columnOrder(lines).map((l) => ({ ...l, edge: l.y > top - margin || l.y < bottom + margin })), hidden });
     page.cleanup();
     onProgress(n);
   }

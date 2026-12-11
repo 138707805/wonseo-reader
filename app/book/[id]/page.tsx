@@ -4,7 +4,7 @@ import { useParams, useRouter } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { all, get, put, type Book } from '@/lib/db';
 import { ai, getStatus, type Price } from '@/lib/ai';
-import { bestSentence, chunkPages, detectPageNumbers, fileForPrinted, fmtTokens, fmtUsd, isKorean, needsOcr, printedLabel, questionWords, rankPages, searchPages, splitQuiz, translateEstimate } from '@/lib/text';
+import { bestSentence, chunkPages, detectPageNumbers, fileForPrinted, fmtTokens, fmtUsd, isKorean, needsOcr, printedLabel, questionWords, rankPages, searchPages, splitQuiz, translateEstimate, glossaryFor, glossarySample, pageEdges, pageKind, parseGlossary, PAGE_KIND_LABEL } from '@/lib/text';
 import type { Pdf } from '@/lib/pdf';
 import { Rich } from '@/components/Rich';
 import { EngineSelect } from '@/components/EngineSelect';
@@ -41,6 +41,10 @@ export default function Reader() {
   useEffect(() => { getStatus().then((s) => setPrice(s.translatePrice)); }, []);
   const [pair, setPair] = useState(true);
   const [collected, setCollected] = useState<{ p: number; t: string }[] | null>(null);
+  const [glossary, setGlossary] = useState<string | null>(null); // null: not made yet for this book
+  const [glossaryEdit, setGlossaryEdit] = useState('');
+  const [skipped, setSkipped] = useState('');
+  useEffect(() => { get<string>('cache', `${id}:glossary`).then((g) => { setGlossary(g ?? null); setGlossaryEdit(g ?? ''); }); }, [id]);
   const stopRef = useRef(false);
   const [bulk, setBulk] = useState(false);
   const [busy, setBusy] = useState('');
@@ -205,10 +209,29 @@ export default function Reader() {
     try { await fn(); } catch (e) { setErr((e as Error).message); } finally { setBusy(''); }
   }
 
+  /** The book's glossary, made once (from samples across the book) before its first translation, so terms stay the same. */
+  async function ensureGlossary(): Promise<string> {
+    if (glossary !== null) return glossary;
+    const sample = glossarySample(book!.pages.map((p) => p.text));
+    if (!sample) return '';
+    setBusy('책 전체 용어집을 만드는 중… (처음 한 번)');
+    const g = await ai('glossary', { text: sample }, onWait).then((t) => parseGlossary(t).map((x) => `${x.en} => ${x.ko}`).join('\n')).catch(() => '');
+    if (g) { await put('cache', `${id}:glossary`, g); setGlossary(g); setGlossaryEdit(g); }
+    return g;
+  }
+
+  /** One page, with the edges of its neighbours (sentences cut at a page break) and the glossary terms it uses. */
+  async function translatePage(p: number, g: string) {
+    const ps = book!.pages, text = ps[p - 1].text;
+    return ai('translate', { text, context: pageEdges(ps[p - 2]?.text, ps[p]?.text), glossary: glossaryFor(parseGlossary(g), text) }, onWait);
+  }
+
   function translate() {
-    const p = page, text = book!.pages[p - 1].text;
+    const p = page;
     return run('해석하는 중…', async () => {
-      const t = await ai('translate', { text }, onWait);
+      const g = await ensureGlossary();
+      setBusy('해석하는 중…');
+      const t = await translatePage(p, g);
       await put('cache', `${id}:tr:${p}`, t);
       if (pageRef.current === p) setTr(t); // ignore if the reader already moved on
     });
@@ -222,14 +245,18 @@ export default function Reader() {
     setBulk(true);
     return run('해석할 장을 고르는 중…', async () => {
       const todo: number[] = [];
+      const skip: Record<string, number> = {};
       for (let p = a; p <= b; p++) {
-        const text = book!.pages[p - 1].text;
-        if (text && !isKorean(text) && !(await get<string>('cache', `${id}:tr:${p}`))) todo.push(p);
+        const text = book!.pages[p - 1].text, kind = pageKind(text);
+        if (kind) skip[PAGE_KIND_LABEL[kind]] = (skip[PAGE_KIND_LABEL[kind]] ?? 0) + 1;
+        else if (text && !isKorean(text) && !(await get<string>('cache', `${id}:tr:${p}`))) todo.push(p);
       }
+      setSkipped(Object.keys(skip).length ? `건너뛴 장: ${Object.entries(skip).map(([k, n]) => `${k} ${n}장`).join(', ')} (필요하면 그 장에서 따로 해석)` : '');
+      const g = todo.length ? await ensureGlossary() : '';
       for (const [i, p] of todo.entries()) {
         if (stopRef.current) break;
         setBusy(`해석하는 중… ${i + 1}/${todo.length}장 (${at(p)})`);
-        const t = await ai('translate', { text: book!.pages[p - 1].text }, onWait);
+        const t = await translatePage(p, g);
         await put('cache', `${id}:tr:${p}`, t);
         if (pageRef.current === p) setTr(t);
       }
@@ -473,7 +500,20 @@ export default function Reader() {
                 const est = translateEstimate(book.pages.slice(a - 1, b).map((p) => p.text), price);
                 return <p className="muted">이 범위 예상({est.pages}장, 이미 해석한 장 포함): 약 {fmtTokens(est.tokens)} 토큰 · Claude 약 {fmtUsd(est.claudeUsd)} · Groq 무료</p>;
               })()}
-              <p className="muted">한 번에 최대 {MAX_TRANSLATE_PAGES}장, 이미 해석한 장은 건너뜁니다. 범위는 파일 장 번호입니다. Claude 한도를 다 쓰면 무료 엔진(Groq)으로 이어서 해석합니다.</p>
+              <p className="muted">한 번에 최대 {MAX_TRANSLATE_PAGES}장, 이미 해석한 장과 판권·목차·찾아보기·참고문헌 장은 건너뜁니다. 범위는 파일 장 번호입니다. Claude 한도를 다 쓰면 무료 엔진(Groq)으로 이어서 해석합니다.</p>
+              {skipped && <p className="muted" role="status">{skipped}</p>}
+              {pageKind(cur.text) && <p className="muted">이 장은 {PAGE_KIND_LABEL[pageKind(cur.text)!]}(으)로 보여 범위 해석에서는 건너뜁니다.</p>}
+              <details>
+                <summary>용어집 {glossary ? `${parseGlossary(glossary).length}개` : '(첫 해석 때 자동으로 만듦)'} · 책 전체에 같은 번역어</summary>
+                <div className="stack">
+                  <p className="muted">한 줄에 하나씩 &lsquo;English =&gt; 한국어&rsquo;. 고치면 이후 해석부터 반영됩니다(이미 해석한 장은 &lsquo;다시 해석&rsquo;).</p>
+                  <textarea aria-label="용어집" rows={8} value={glossaryEdit} onChange={(e) => setGlossaryEdit(e.target.value)} />
+                  <div className="row">
+                    <button onClick={async () => { const g = parseGlossary(glossaryEdit).map((x) => `${x.en} => ${x.ko}`).join('\n'); await put('cache', `${id}:glossary`, g); setGlossary(g); setGlossaryEdit(g); }}>용어집 저장</button>
+                    <button disabled={!!busy} onClick={() => run('용어집 만드는 중…', async () => { setGlossary(null); const g = glossarySample(book.pages.map((p) => p.text)); const t = g ? await ai('glossary', { text: g }, onWait) : ''; const v = parseGlossary(t).map((x) => `${x.en} => ${x.ko}`).join('\n'); await put('cache', `${id}:glossary`, v); setGlossary(v); setGlossaryEdit(v); })}>다시 만들기</button>
+                  </div>
+                </div>
+              </details>
               {tr ? (
                 <div className="translation">
                   <label className="row muted"><input type="checkbox" checked={pair} onChange={(e) => { setPair(e.target.checked); localStorage.setItem('pairView', e.target.checked ? '1' : '0'); }} /> 원문 문단과 번갈아 보기</label>

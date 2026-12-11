@@ -1,7 +1,7 @@
 // Pure text helpers (no DOM) so they run under `node --test`.
 
 /** One text line of a PDF page. y grows upward; x/x1 are where it starts and ends (PDF units). */
-export type Line = { text: string; y: number; h: number; x?: number; x1?: number };
+export type Line = { text: string; y: number; h: number; x?: number; x1?: number; split?: boolean }; // split: started at a column gutter
 
 // Soft hyphens (U+00AD) are kept until paragraphs are built: at a line end they mark a hyphenated word.
 const ZERO_WIDTH = /[​-‍⁠﻿]/g;
@@ -301,4 +301,79 @@ export function chunkPages(pages: { n: number; text: string }[], max: number): s
   }
   if (cur.trim()) chunks.push(cur);
   return chunks;
+}
+
+/**
+ * Some PDFs store two-column text row by row (left line, right line, ...); readPages then starts a new line at the gutter
+ * (split). When enough of the page's text sits right of that gutter, read the left column top to bottom, then the right one.
+ * Otherwise (a table row, a contents line with its page number far right) the pieces are joined back as before.
+ */
+export function columnOrder<T extends Line>(lines: T[]): T[] {
+  const splits = lines.filter((l) => l.split);
+  if (splits.length >= 3) {
+    const xs = splits.map((l) => l.x ?? 0).sort((a, b) => a - b);
+    const gutter = xs[Math.floor(xs.length / 2)];
+    const right = lines.filter((l) => (l.x ?? 0) >= gutter - l.h);
+    const chars = (ls: T[]) => ls.reduce((n, l) => n + l.text.trim().length, 0);
+    if (chars(right) >= 0.3 * chars(lines)) {
+      const top = (a: T, b: T) => b.y - a.y;
+      return [...lines.filter((l) => !right.includes(l)).sort(top), ...right.sort(top)];
+    }
+  }
+  const out: T[] = [];
+  for (const l of lines) {
+    const prev = out[out.length - 1];
+    if (l.split && prev) out[out.length - 1] = { ...prev, text: `${prev.text} ${l.text}`, x1: l.x1 };
+    else out.push(l);
+  }
+  return out;
+}
+
+/**
+ * Pages a reader rarely needs translated: copyright, contents, index, reference list. Range translation skips them
+ * (each can still be translated on its own). shortcut: text patterns only (English and Korean headings); a page that
+ * mixes body text and references counts as body.
+ */
+export type PageKind = 'copyright' | 'contents' | 'index' | 'references' | null;
+export const PAGE_KIND_LABEL: Record<Exclude<PageKind, null>, string> = { copyright: '판권', contents: '목차', index: '찾아보기', references: '참고문헌' };
+export function pageKind(text: string): PageKind {
+  const t = text.trim();
+  if (t.length < 10) return null;
+  const head = t.slice(0, 60);
+  const count = (re: RegExp) => (t.match(re) ?? []).length;
+  if (count(/all rights reserved|ISBN[\s:‐-]*[\dX‐-]{10,}|©|first published|catalogue record|printed (?:and bound )?in|저작권법|무단 ?전재/gi) >= 2) return 'copyright';
+  if (/^(?:table of )?contents\b|^(?:목차|차례)(?:\s|$)/i.test(head)) return 'contents';
+  if (/^index\b|^찾아보기(?:\s|$)/i.test(head)) return 'index';
+  const words = t.split(/\s+/).length;
+  if (words > 40 && count(/[A-Za-z][A-Za-z ’'-]*,\s*\d{1,4}(?:[–-]\d{1,4})?/g) >= 15 && count(/\b\d{1,4}\b/g) / words > 0.2) return 'index';
+  const refs = count(/(?:^|\s)\[\d{1,3}\]\s+[A-Z]/g) + count(/\b[A-Z][A-Za-z’'-]+,\s(?:[A-Z]\.\s?){1,3}(?=[,&(]|\s(?:and|&)\s)/g);
+  const refHead = /^(?:references|bibliography|works cited|참고\s?문헌)(?:\s|$)/i.test(head);
+  if ((refHead && refs >= 3) || (refs >= 6 && refs >= t.length / 400)) return 'references';
+  return null;
+}
+
+/** A glossary as the AI writes it and the reader edits it: one "English => 한국어" per line. */
+export type Term = { en: string; ko: string };
+export const parseGlossary = (s: string): Term[] =>
+  s.split('\n').map((l) => l.match(/^\s*[-*\d.)\s]*(.+?)\s*=>\s*(.+?)\s*$/)).filter((m): m is RegExpMatchArray => !!m && m[1].length <= 80 && m[2].length <= 80)
+    .map((m) => ({ en: m[1], ko: m[2] }));
+/** The glossary lines whose English term occurs on this page (case-insensitive), for the translation prompt. */
+export function glossaryFor(terms: Term[], text: string): string {
+  const t = text.toLowerCase();
+  return terms.filter((g) => t.includes(g.en.toLowerCase())).slice(0, 60).map((g) => `${g.en} => ${g.ko}`).join('\n');
+}
+/** Up to ~20,000 characters spread across the body pages, for building a glossary in one call. */
+export function glossarySample(texts: string[]): string {
+  const body = texts.filter((t) => t.length > 60 && !pageKind(t) && !isKorean(t));
+  const step = Math.max(1, body.length / 20);
+  const picks: string[] = [];
+  for (let i = 0; i < body.length && picks.length < 20; i += step) picks.push(body[Math.floor(i)].slice(0, 1000));
+  return picks.join('\n\n');
+}
+
+/** The end of the previous page and the start of the next one, so a sentence cut at a page edge can be translated whole. */
+export function pageEdges(prev = '', next = ''): string {
+  const tail = prev.trim().split(/\n{2,}/).pop()?.slice(-500) ?? '';
+  const head = next.trim().split(/\n{2,}/)[0]?.slice(0, 300) ?? '';
+  return [tail && `[end of the previous page] ${tail}`, head && `[start of the next page] ${head}`].filter(Boolean).join('\n');
 }

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { toParagraphs, inkContrast, hiddenReason, searchPages, rankPages, chunkPages, stripZeroWidth, isKorean, questionWords, edgeRepeats, translateEstimate, fmtTokens, fmtUsd, splitQuiz, bestSentence, ocrText, needsOcr, brokenText, pageNumberIn, detectPageNumbers, fileForPrinted, printedLabel } from './text.ts';
+import { toParagraphs, inkContrast, hiddenReason, searchPages, rankPages, chunkPages, stripZeroWidth, isKorean, questionWords, edgeRepeats, translateEstimate, fmtTokens, fmtUsd, splitQuiz, bestSentence, ocrText, needsOcr, brokenText, pageNumberIn, detectPageNumbers, fileForPrinted, printedLabel, columnOrder, pageKind, parseGlossary, glossaryFor, glossarySample, pageEdges } from './text.ts';
 
 test('toParagraphs splits on big gaps and re-joins hyphens', () => {
   const out = toParagraphs([
@@ -191,4 +191,38 @@ test('ocrText: page numbers at the top or bottom become candidates and leave the
     L('thing is made of one or more cells, as the cell', 450), L('theory states.', 500), L('- 12 -', 2780)] }] }], 2840);
   assert.deepEqual(r.nums, [12, 12]);
   assert.equal(r.text, '12 | Chapter 1 Basics\n\nCells are the basic unit of life and every living thing is made of one or more cells, as the cell theory states.');
+});
+
+test('columnOrder: a page stored row by row reads left column then right; a far-right page number is joined back', () => {
+  const L = (text: string, y: number, x: number, split = false) => ({ text, y, h: 11, x, x1: x + 200, ...(split ? { split } : {}) });
+  const rows = [0, 1, 2, 3].flatMap((i) => [L(`left ${i} words words words`, 700 - i * 14, 50), L(`right ${i} words words words`, 700 - i * 14, 310, true)]);
+  assert.deepEqual(columnOrder(rows).map((l) => l.text.split(' ').slice(0, 2).join(' ')), ['left 0', 'left 1', 'left 2', 'left 3', 'right 0', 'right 1', 'right 2', 'right 3']);
+  const toc = [1, 2, 3, 4].flatMap((i) => [L(`Chapter ${i} A long chapter title here`, 700 - i * 14, 50), L(`${i * 10}`, 700 - i * 14, 500, true)]);
+  assert.deepEqual(columnOrder(toc).map((l) => l.text), ['Chapter 1 A long chapter title here 10', 'Chapter 2 A long chapter title here 20', 'Chapter 3 A long chapter title here 30', 'Chapter 4 A long chapter title here 40']);
+  assert.deepEqual(columnOrder([L('a', 1, 1)]), [L('a', 1, 1)]);
+});
+
+test('pageKind: copyright, contents, index and reference pages; body text with citations is body', () => {
+  assert.equal(pageKind('Copyright\n\nHarperCollinsPublishers 1 London Bridge Street\n\nFirst published by HarperCollinsPublishers 2024\n\n© Robert Example 2024\n\nA catalogue record of this book is available from the British Library'), 'copyright');
+  assert.equal(pageKind('Contents\n\nIntroduction 1 Chapter 1 Thinking Differently 15 Chapter 2 Seeing Patterns 40'), 'contents');
+  assert.equal(pageKind('차례\n\n1장 세포 1 2장 효소 4'), 'contents');
+  assert.equal(pageKind('abduction, 12, 45 accuracy, 3–5 Admiralty, 88 analysts, 14, 19, 102 Bletchley Park, 7, 22–30 bombes, 31 codebreakers, 9, 11 crossword, 51 dissent, 60–64 diversity, 70 errors, 81 GCHQ, 2, 5, 17 hierarchy, 93 humility, 95 intelligence, 1–4 judgment, 99 learning, 103 Morse, 13 NSA, 77 patterns, 41 signals, 37'), 'index');
+  const refs = '[1] Smith, A., & Jones, B. (2019). Signals and noise in group judgment. Journal of Forecasting, 38(2), 101–118. [2] Tetlock, P. E. (2005). Expert Political Judgment. Princeton University Press. [3] Lee, K., Park, S., et al. (2021). Dissent as information. Management Science, 67(4), 2201–2219. [4] Brown, C. (2018). Team learning. In Handbook of Organizations (pp. 45–67). [5] Kim, J. (2020). Groups. [6] Park, H. (2017). Attention. Oxford University Press.';
+  assert.equal(pageKind(`References\n\n${refs}`), 'references');
+  assert.equal(pageKind(refs), 'references');
+  const body = 'Smith and Jones (2019) argued that groups average out noise, while Tetlock (2005) showed that experts rarely beat simple rules. '.repeat(6);
+  assert.equal(pageKind(body), null);
+  assert.equal(pageKind('Cells are the basic unit of life. Every living thing is made of one or more cells.'), null);
+});
+
+test('glossary: parse, pick the terms on a page, sample the book; page edges for cut sentences', () => {
+  const g = parseGlossary('1. GCHQ => 정부통신본부\n- traffic analysis => 통신 분석\nnot a term\nBletchley Park=>블레츨리 파크');
+  assert.deepEqual(g, [{ en: 'GCHQ', ko: '정부통신본부' }, { en: 'traffic analysis', ko: '통신 분석' }, { en: 'Bletchley Park', ko: '블레츨리 파크' }]);
+  assert.equal(glossaryFor(g, 'Analysts at gchq used Traffic Analysis.'), 'GCHQ => 정부통신본부\ntraffic analysis => 통신 분석');
+  assert.equal(glossaryFor(g, 'Nothing here.'), '');
+  const sample = glossarySample(['© 2024 All rights reserved. ISBN 978-0-00-000000-0 '.repeat(5), 'x'.repeat(300), '세포는 생명의 기본 단위이다. '.repeat(20), 'y'.repeat(1500)]);
+  assert.equal(sample, 'x'.repeat(300) + '\n\n' + 'y'.repeat(1000));
+  assert.equal(pageEdges('First para.\n\nThe last paragraph stops in the', 'middle of a sentence.\n\nNext para.'),
+    '[end of the previous page] The last paragraph stops in the\n[start of the next page] middle of a sentence.');
+  assert.equal(pageEdges(undefined, undefined), '');
 });

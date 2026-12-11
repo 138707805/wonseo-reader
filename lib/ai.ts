@@ -1,4 +1,4 @@
-export type AiTask = 'translate' | 'explain' | 'summarize' | 'keywords' | 'ask' | 'quiz';
+export type AiTask = 'translate' | 'explain' | 'summarize' | 'keywords' | 'ask' | 'quiz' | 'glossary';
 export type Engine = 'claude' | 'groq';
 
 /** The AI proxy (Supabase Edge function): keys and per-IP allowances live there. */
@@ -21,7 +21,7 @@ export const setEngine = (e: Engine) => localStorage.setItem('engine', e);
 
 /** Call the AI with the chosen engine, waiting out short rate limits (up to 3 times). Notices go to the 'ai-notice' event. */
 export async function ai(
-  task: AiTask, input: { text?: string; question?: string; context?: string }, onWait?: (sec: number) => void,
+  task: AiTask, input: { text?: string; question?: string; context?: string; glossary?: string }, onWait?: (sec: number) => void,
 ): Promise<string> {
   for (let attempt = 0; ; attempt++) {
     const res = await fetch(AI_URL, {
