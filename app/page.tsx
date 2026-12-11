@@ -2,7 +2,7 @@
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { all, deleteBook, put, type Book } from '@/lib/db';
-import { fmtTokens, fmtUsd, searchPages, translateEstimate, type Hit } from '@/lib/text';
+import { fmtTokens, fmtUsd, needsOcr, searchPages, translateEstimate, type Hit } from '@/lib/text';
 import { EngineSelect } from '@/components/EngineSelect';
 import { getStatus, type Price } from '@/lib/ai';
 
@@ -42,7 +42,7 @@ export default function Library() {
           const pages = await readPages(pdf, (done) => update({ done }));
           await put('files', id, file);
           await put('books', id, { id, title, fileName: file.name, addedAt: Date.now(), pageCount: pdf.numPages, pages, kind: 'pdf' } satisfies Book);
-          await pdf.destroy();
+          await pdf.loadingTask.destroy();
         }
         setJobs((js) => js.filter((j) => j.name !== file.name));
         await reload();
@@ -120,7 +120,7 @@ export default function Library() {
           {books.map((b) => {
             const hidden = b.pages.reduce((n, p) => n + p.hidden.length, 0);
             const last = Number(localStorage.getItem(`last:${b.id}`)) || 1;
-            const scanned = b.pages.filter((p) => !p.text).length;
+            const scanned = b.kind === 'hwp' ? 0 : b.pages.filter(needsOcr).length;
             const est = translateEstimate(b.pages.map((p) => p.text), price);
             return (
               <article key={b.id} className="card book">
@@ -136,7 +136,7 @@ export default function Library() {
                 )}
                 <div className="row" style={{ marginTop: 8 }}>
                   {hidden > 0 && <span className="badge danger">숨은 글자 {hidden}곳</span>}
-                  {scanned > 0 && <span className="badge" title="글자를 뽑지 못한 쪽(스캔본일 수 있음)">글자 없는 쪽 {scanned}</span>}
+                  {scanned > 0 && <span className="badge" title="책을 열면 이 기기에서 그림 속 글자를 읽습니다(무료, 파일은 올리지 않음)">스캔본: 글자 읽기 전 {scanned}쪽 · 열면 자동으로 읽음</span>}
                   <button className="link" style={{ marginLeft: 'auto' }} onClick={() => remove(b)}>지우기</button>
                 </div>
               </article>

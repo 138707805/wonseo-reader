@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { toParagraphs, inkContrast, hiddenReason, searchPages, rankPages, chunkPages, stripZeroWidth, isKorean, questionWords, edgeRepeats, translateEstimate, fmtTokens, fmtUsd, splitQuiz, bestSentence } from './text.ts';
+import { toParagraphs, inkContrast, hiddenReason, searchPages, rankPages, chunkPages, stripZeroWidth, isKorean, questionWords, edgeRepeats, translateEstimate, fmtTokens, fmtUsd, splitQuiz, bestSentence, ocrText, needsOcr } from './text.ts';
 
 test('toParagraphs splits on big gaps and re-joins hyphens', () => {
   const out = toParagraphs([
@@ -131,4 +131,20 @@ test('questionWords drops quiz wording; bestSentence picks the matching sentence
   const page = 'Cells are small. Mitochondria produce energy for the cell. Plants use light.';
   assert.equal(bestSentence(page, ['mitochondria', 'energy']), 'Mitochondria produce energy for the cell.');
   assert.equal(bestSentence(page, ['zzz']), '');
+});
+
+test('ocrText: heading split off by size, lines joined across OCR blocks, hyphenation re-joined, junk dropped; needsOcr', () => {
+  const L = (text: string, y0: number, h: number, x1 = 1250, confidence = 90) => ({ text, confidence, bbox: { x0: 220, y1: y0 + h, x1 }, rowAttributes: { rowHeight: h, descenders: 10 } });
+  const blocks = [{ paragraphs: [
+    { lines: [L('Chapter 2. The Cell Factory', 277, 70, 1130), L('Ribosomes build proteins by read-', 461, 48), L('ing the genetic code.', 535, 48, 700)] },
+    { lines: [L('Lysosomes break down worn-out parts of the cell', 680, 48)] },
+    { lines: [L('and recycle them.', 755, 44, 700)] }, // the browser OCR puts a short last line in its own block
+    { lines: [L('Golgi packages proteins.', 900, 48, 760), L('|~= ==|', 980, 48, 400, 12)] },
+  ] }];
+  assert.equal(ocrText(blocks), 'Chapter 2. The Cell Factory\n\nRibosomes build proteins by reading the genetic code.\n\nLysosomes break down worn-out parts of the cell and recycle them.\n\nGolgi packages proteins.');
+  assert.equal(ocrText([]), '');
+  assert.equal(needsOcr({ text: '' }), true);
+  assert.equal(needsOcr({ text: '12' }), true);
+  assert.equal(needsOcr({ text: '', ocr: true }), false);
+  assert.equal(needsOcr({ text: 'Cells are the basic unit of life. Every living thing is made of cells.' }), false);
 });

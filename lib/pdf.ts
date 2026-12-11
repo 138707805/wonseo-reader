@@ -35,7 +35,7 @@ export async function readPages(pdf: Pdf, onProgress: (done: number) => void): P
       const [, , c, d, x, y] = it.transform;
       const fontH = Math.hypot(c, d);
       if (it.str.trim()) {
-        const r = vp.convertToViewportRectangle([x, y, x + it.width, y + fontH]);
+        const r = [...vp.convertToViewportPoint(x, y), ...vp.convertToViewportPoint(x + it.width, y + fontH)];
         const rect = [Math.min(r[0], r[2]), Math.min(r[1], r[3]), Math.max(r[0], r[2]), Math.max(r[1], r[3])];
         // shortcut: text hidden under an image still has ink there, so it is missed; add an image-layer check if users report it.
         const reason = hiddenReason(rect, canvas.width, canvas.height, fontH * SCAN_SCALE, inkContrast(px, canvas.width, canvas.height, rect), it.str);

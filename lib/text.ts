@@ -104,6 +104,21 @@ export function hiddenReason(
   return null;
 }
 
+type OcrLine = { text: string; confidence: number; bbox: { x0: number; y1: number; x1: number }; rowAttributes: { rowHeight: number; descenders: number } };
+/**
+ * OCR blocks → paragraphs by the same layout rules as a PDF text layer (size, spacing, indent, short last line, column jump).
+ * OCR's own block/paragraph breaks are not used: the browser build splits paragraphs at short lines where the Node build does not.
+ */
+export function ocrText(blocks: { paragraphs: { lines: OcrLine[] }[] }[]): string {
+  const lines: Line[] = blocks.flatMap((b) => b.paragraphs.flatMap((p) => p.lines))
+    .filter((l) => l.text.trim() && l.confidence >= 30) // below 30: junk read from pictures and rules
+    .map((l) => ({ text: l.text.trim(), y: -(l.bbox.y1 - l.rowAttributes.descenders), h: l.rowAttributes.rowHeight, x: l.bbox.x0, x1: l.bbox.x1 }));
+  return toParagraphs(lines);
+}
+
+/** A PDF page whose text layer is (nearly) empty: probably a scan, to be read by OCR. */
+export const needsOcr = (p: { text: string; ocr?: boolean }) => !p.ocr && p.text.replace(/\s/g, '').length < 30;
+
 /** Mostly Korean (more Hangul syllables than Latin letters): no need to translate. */
 export function isKorean(s: string): boolean {
   return (s.match(/[가-힣]/g)?.length ?? 0) > (s.match(/[A-Za-z]/g)?.length ?? 0);

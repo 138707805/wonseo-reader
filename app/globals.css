@@ -62,3 +62,4 @@ th, td { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--line
 .field { display: grid; gap: 4px; }
 .field > input, .field > select { max-width: 100%; min-width: 0; }
 .field > select { width: 100%; }
+.ocrbar { margin: 0; padding: 8px 16px; background: #fff7e0; border-bottom: 1px solid #f0d98a; font-size: 14px; gap: 8px; }

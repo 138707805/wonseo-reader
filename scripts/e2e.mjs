@@ -260,6 +260,34 @@ try {
   assert.match(sent.slice(asked).find((b) => b.task === 'ask').text, /육손이/);
   await page.goBack();
   await page.getByText('Economics 101', { exact: true }).waitFor();
+
+  // Scanned PDF (page images only): read on this device by OCR, then usable for search and quiz, and kept for the next visit.
+  await page.locator('input[type=file]').setInputFiles('tests/fixtures/scanned.pdf');
+  await page.getByText('스캔본: 글자 읽기 전 3쪽').waitFor({ timeout: 30000 });
+  await page.getByRole('link', { name: 'scanned', exact: true }).click();
+  await page.getByText(/스캔본 글자 읽는 중/).waitFor();
+  await page.locator('.original').getByText(/Ribosomes build proteins by reading the genetic instructions/).waitFor({ timeout: 90000 });
+  await page.getByText(/스캔본 글자 읽는 중/).waitFor({ state: 'detached', timeout: 90000 });
+  assert.match(await page.locator('.original').innerText(), /그림에서 읽은 글자[\s\S]*Chapter 2\. The Cell Factory[\s\S]*Lysosomes break down worn-out parts of the cell and recycle their materials\./);
+  await page.locator('.original p', { hasText: /^Chapter 2\. The Cell Factory$/ }).waitFor(); // heading is its own paragraph
+  await page.getByRole('tab', { name: '퀴즈' }).click();
+  await page.getByLabel('AI가 정답과 근거도 찾기').uncheck();
+  await page.getByLabel('퀴즈 문제').fill('What packages proteins?\na) Golgi apparatus\nb) nucleus');
+  await page.getByRole('button', { name: '빠르게 찾기' }).click();
+  assert.match(await page.getByRole('region', { name: '문제 1' }).innerText(), /관련 쪽\s*p\.2[\s\S]*Golgi apparatus packages proteins/);
+  // p.3 is a two-column textbook scan: columns read in order, hyphenated words re-joined.
+  await page.getByRole('button', { name: '다음 쪽' }).click();
+  await page.getByRole('button', { name: '다음 쪽' }).click();
+  await page.locator('.original').getByText(/underlies nearly every argument in microeconomic theory\. Firms compare the expected return/).first().waitFor(); // the sample page has this paragraph twice
+  await page.getByRole('button', { name: '이전 쪽' }).click();
+  await page.getByRole('button', { name: '이전 쪽' }).click();
+  await page.reload();
+  await page.locator('.original').getByText(/Ribosomes build proteins/).waitFor();
+  assert.equal(await page.getByText(/스캔본 글자 읽는 중/).count(), 0, 'OCR text was saved; not read again');
+  if (shots) await page.screenshot({ path: join(shots, '7-scanned.png') });
+  await page.getByRole('link', { name: '← 서재' }).click();
+  await page.getByText('Economics 101', { exact: true }).waitFor();
+  assert.equal(await page.getByText(/스캔본: 글자 읽기 전/).count(), 0);
   await page.getByRole('link', { name: 'Economics 101' }).click();
 
   // Phone layout.

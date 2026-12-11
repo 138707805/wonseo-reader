@@ -4,7 +4,7 @@ import { useParams, useRouter } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { all, get, put, type Book } from '@/lib/db';
 import { ai, getStatus, type Price } from '@/lib/ai';
-import { bestSentence, chunkPages, fmtTokens, fmtUsd, isKorean, questionWords, rankPages, searchPages, splitQuiz, translateEstimate } from '@/lib/text';
+import { bestSentence, chunkPages, fmtTokens, fmtUsd, isKorean, needsOcr, questionWords, rankPages, searchPages, splitQuiz, translateEstimate } from '@/lib/text';
 import type { Pdf } from '@/lib/pdf';
 import { Rich } from '@/components/Rich';
 import { EngineSelect } from '@/components/EngineSelect';
@@ -49,6 +49,9 @@ export default function Reader() {
   const [quizText, setQuizText] = useState('');
   const [quiz, setQuiz] = useState<QuizItem[]>([]);
   const [quizAi, setQuizAi] = useState(true);
+  const [ocr, setOcr] = useState<{ done: number; total: number; error?: string } | null>(null);
+  const ocrStop = useRef(false);
+  const bookRef = useRef<Book | null>(null);
   const [sel, setSel] = useState('');
   const [explain, setExplain] = useState<{ src: string; text: string } | null>(null);
   const [scale, setScale] = useState(0);
@@ -86,10 +89,37 @@ export default function Reader() {
         const { openPdf } = await import('@/lib/pdf');
         doc = await openPdf(await file.arrayBuffer());
         setPdf(doc);
+        bookRef.current = b;
+        readScans(b, doc, p);
       }
     })();
-    return () => { doc?.destroy(); };
+    return () => { ocrStop.current = true; doc?.loadingTask.destroy(); };
   }, [id]);
+
+  /** Scanned pages have no text layer: read them by OCR, the open page first, saving each page so a later visit resumes. */
+  async function readScans(b: Book, doc: Pdf, from: number) {
+    const todo = b.pages.map((p, i) => i + 1).filter((n) => needsOcr(b.pages[n - 1]));
+    if (!todo.length) return;
+    todo.sort((x, y) => (x < from ? x + b.pageCount : x) - (y < from ? y + b.pageCount : y));
+    ocrStop.current = false;
+    let done = 0;
+    setOcr({ done, total: todo.length });
+    try {
+      const { ocrPages } = await import('@/lib/ocr');
+      await ocrPages(doc, todo, async (n, text) => {
+        const cur = bookRef.current!;
+        const pages = cur.pages.slice();
+        pages[n - 1] = { ...pages[n - 1], text: text || pages[n - 1].text, ocr: true };
+        bookRef.current = { ...cur, pages };
+        setBook(bookRef.current);
+        await put('books', id, bookRef.current);
+        setOcr({ done: ++done, total: todo.length });
+      }, () => ocrStop.current);
+      if (!ocrStop.current) setOcr(null);
+    } catch (e) {
+      if (!ocrStop.current) setOcr({ done, total: todo.length, error: (e as Error).message });
+    }
+  }
 
   // Remember position; load cached translation.
   useEffect(() => {
@@ -312,6 +342,15 @@ export default function Reader() {
         </div>
       </header>
 
+      {ocr && (
+        <p className="ocrbar row" role={ocr.error ? 'alert' : undefined}>
+          {ocr.error ? <span className="error">스캔본 글자 읽기가 멈췄습니다: {ocr.error}</span>
+            : <span>스캔본 글자 읽는 중… {ocr.done}/{ocr.total}쪽 · 이 화면을 열어 두세요(닫아도 다음에 열면 이어서 읽음)</span>}
+          {!ocr.error && <button onClick={() => { ocrStop.current = true; setOcr(null); }}>중지</button>}
+          {ocr.error && pdf && <button onClick={() => readScans(bookRef.current!, pdf, page)}>다시 시도</button>}
+        </p>
+      )}
+
       <div className="reader" data-pane={pane}>
         <section className="pane left">
           {hwp ? (
@@ -324,8 +363,9 @@ export default function Reader() {
           )}
           {view === 'text' || hwp ? (
             <div ref={textRef} className="original" lang={korean ? 'ko' : 'en'}>
+              {cur.ocr && paras.length > 0 && <p className="muted" lang="ko">스캔한 쪽이라 그림에서 읽은 글자입니다. 틀린 글자가 있을 수 있으니 중요한 곳은 &lsquo;원본 쪽 보기&rsquo;로 확인하세요.</p>}
               {paras.length ? paras.map((p, i) => <p key={i}><Highlight text={p} q={tab === 'find' ? query : ''} /></p>) : (
-                <p className="muted" lang="ko">{hwp ? '이 쪽에는 글자가 없습니다(그림·도형만 있을 수 있음).' : <>이 쪽에서 글자를 찾지 못했습니다(그림이나 스캔본일 수 있음). &lsquo;원본 쪽 보기&rsquo;로 확인하세요.</>}</p>
+                <p className="muted" lang="ko">{hwp ? '이 쪽에는 글자가 없습니다(그림·도형만 있을 수 있음).' : ocr && !cur.ocr ? '스캔한 쪽입니다. 글자를 읽는 중이니 잠시 기다려 주세요…' : <>이 쪽에서 글자를 찾지 못했습니다(그림만 있는 쪽일 수 있음). &lsquo;원본 쪽 보기&rsquo;로 확인하세요.</>}</p>
               )}
               <p className="muted" lang="ko">원문의 단어나 문장을 드래그해서 고르면 &lsquo;선택한 부분 해석&rsquo; 버튼이 나옵니다.</p>
             </div>
@@ -449,6 +489,7 @@ export default function Reader() {
                   <label className="row muted"><input type="checkbox" checked={quizAi} onChange={(e) => setQuizAi(e.target.checked)} /> AI가 정답과 근거도 찾기</label>
                   <button className="primary" disabled={!!busy || !quizText.trim()}>빠르게 찾기</button>
                 </div>
+                {ocr && <p className="error">스캔본 글자를 아직 읽는 중입니다({ocr.total - ocr.done}쪽 남음). 다 읽기 전에는 그 쪽들이 찾기에서 빠집니다.</p>}
                 <p className="muted">관련 쪽은 AI 없이 바로 보여 주고, AI 정답은 이어서 채워집니다. 문제는 번호(1. 2. …)나 빈 줄로 나누고, 한 번에 {MAX_QUIZ}문제까지. AI 답은 틀릴 수 있으니 [p.N]을 눌러 근거를 꼭 확인하세요.</p>
               </form>
               {quiz.map((it, i) => (
