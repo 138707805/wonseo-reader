@@ -85,8 +85,8 @@ const TASKS: Record<string, string> = {
     'opening and closing fragments in full, as the matching part of those sentences. <glossary>, when given, lists terms as "English => 한국어": ' +
     'use exactly those Korean renderings every time. ' +
     'Give exactly one Korean paragraph for each paragraph of the text (paragraphs are separated by blank lines), in the same order. ' +
-    'Keep numbers, footnote marks, formulas and names. Output only the translation: start directly with the first paragraph\'s translation, ' +
-    'with no preface and no remarks about the glossary, the context or the paragraph count. ' +
+    'Keep numbers, footnote marks, formulas and names. Put the whole translation inside <translation></translation> tags: ' +
+    'anything outside the tags is thrown away. ' +
     'Use the plain written style (-다) throughout, as in a published Korean translation, and write only Korean Hangul ' +
     '(plus the English terms kept in parentheses): never Japanese or Chinese characters.',
   explain:
@@ -205,9 +205,11 @@ export async function handle(req: Request, deps: Deps): Promise<Response> {
     const model = LIGHT.has(task) ? cfg.translateModel : DEFAULT_MODEL;
     if (claudeLeft(s, cfg) >= expectedCost(task, user.length + system.length, model)) {
       let r = await claude(deps, model, system, user);
+      if (task === 'translate' && r.text) r.text = unwrap(r.text);
       // Haiku now and then slips a Japanese or Chinese word into the Korean; one retry is cheap and usually clean.
       if (task === 'translate' && r.text && foreign(r.text, user) > 0) {
         const again = await claude(deps, model, system, user);
+        if (again.text) again.text = unwrap(again.text);
         r = { ...(again.text !== null && foreign(again.text, user) < foreign(r.text, user) ? again : r), cost: r.cost + again.cost };
       }
       if (r.cost > 0) await deps.store.add([{ period: month, who: ip }, { period: month, who: '*' }], 'claude', r.cost).catch(() => {});
@@ -234,7 +236,8 @@ export async function handle(req: Request, deps: Deps): Promise<Response> {
   if (!res.ok) return fail(`무료 AI 오류 (${res.status})`, 502);
   const data = await res.json();
   await deps.store.add([{ period: day, who: ip }, { period: month, who: ip }, { period: day, who: '*' }, { period: month, who: '*' }], 'groq', 0).catch(() => {});
-  return json({ text: String(data.choices?.[0]?.message?.content ?? '').trim(), engine: 'groq', ...(notice ? { notice } : {}) });
+  const out = String(data.choices?.[0]?.message?.content ?? '').trim();
+  return json({ text: task === 'translate' ? unwrap(out) : out, engine: 'groq', ...(notice ? { notice } : {}) });
 }
 
 /** One Claude call. text null = not answered (notice says why); cost is what the call was billed, even when refused. */
@@ -261,6 +264,10 @@ async function claude(deps: Deps, model: Model, system: string, user: string): P
     throw e;
   }
 }
+
+/** The text inside <translation> (to the end if the closing tag was cut off); the whole reply if the model left the tags out.
+ *  Haiku sometimes opened with a remark about the glossary or the paragraph count; the tags keep that out of the page. */
+export const unwrap = (t: string) => (t.match(/<translation>([\s\S]*?)(?:<\/translation>|$)/)?.[1] ?? t).trim();
 
 /** Kana and CJK ideographs in a reply that the source text does not have. */
 const foreign = (out: string, src: string) => (out.match(/[\u3040-\u30ff\u3400-\u9fff]/g) ?? []).filter((c) => !src.includes(c)).length;

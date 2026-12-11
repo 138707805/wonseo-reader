@@ -1,6 +1,6 @@
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { handle, DEFAULTS as LIMITS, type Row, type Store, type Engine, type Settings, type Credit } from './ai-core.ts';
+import { handle, unwrap, DEFAULTS as LIMITS, type Row, type Store, type Engine, type Settings, type Credit } from './ai-core.ts';
 
 const realFetch = globalThis.fetch;
 let sent: { url: string; body: any; headers: Headers }[] = [];
@@ -299,6 +299,18 @@ test('platform cost: org spend this month and since the entered balance, summed 
   globalThis.fetch = (async () => new Response('{}', { status: 401 })) as typeof fetch;
   got = await (await handle(adminReq({ action: 'get' }, 'tok-admin'), deps())).json();
   assert.match(got.platform.error, /Admin 키/);
+});
+
+test('translation: only the text inside <translation> reaches the page, on both engines', async () => {
+  env = { ANTHROPIC_API_KEY: 'k', GROQ_API_KEY: 'g', CLAUDE_ENABLED: 'true' };
+  mockFetch({ claude: claudeReply('<book> has 2 paragraphs.\n<translation>\n첫 문단.\n\n둘째 문단.\n</translation>'), groq: groqReply('Note: ok\n<translation>무료 해석.</translation>') });
+  assert.equal((await (await handle(req({ task: 'translate', text: 'One.\n\nTwo.' }), deps())).json()).text, '첫 문단.\n\n둘째 문단.');
+  assert.equal((await (await handle(req({ task: 'translate', text: 'Free.', engine: 'groq' }), deps())).json()).text, '무료 해석.');
+  assert.equal(unwrap('태그 없이 온 해석.'), '태그 없이 온 해석.');
+  assert.equal(unwrap('<translation>잘린 해석\n\n(답이 길어 일부가 잘렸습니다)'), '잘린 해석\n\n(답이 길어 일부가 잘렸습니다)');
+  // other tasks are not touched
+  mockFetch({ claude: claudeReply('<translation>x</translation> 설명') });
+  assert.equal((await (await handle(req({ task: 'explain', text: 'x' }), deps())).json()).text, '<translation>x</translation> 설명');
 });
 
 test('translation with stray Japanese or Chinese characters is retried once, and the cleaner reply kept', async () => {
