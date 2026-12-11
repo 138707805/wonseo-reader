@@ -47,7 +47,7 @@ const bookB = join(dir, 'Economics 101.pdf');
 writeFileSync(bookB, makePdf([lines(720, ['Opportunity cost is the value of the next best', 'alternative. Energy prices affect it.'])]));
 
 const port = 3999;
-const server = spawn(process.execPath, ['node_modules/next/dist/bin/next', 'start', '-p', String(port)], { stdio: 'inherit', env: { ...process.env, GROQ_API_KEY: '' } });
+const server = spawn(process.execPath, ['node_modules/next/dist/bin/next', 'start', '-p', String(port)], { stdio: 'inherit', env: process.env });
 const base = `http://localhost:${port}`;
 for (let i = 0; ; i++) {
   try { if ((await fetch(base)).ok) break; } catch {}
@@ -57,15 +57,11 @@ for (let i = 0; ; i++) {
 
 const browser = await chromium.launch();
 try {
-  // Real route without a key: clear error, no crash.
-  const noKey = await fetch(`${base}/api/ai`, { method: 'POST', body: JSON.stringify({ task: 'translate', text: 'x' }) });
-  assert.equal(noKey.status, 503);
-
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
   page.setDefaultTimeout(10000);
   const sent = [];
-  await page.route('**/api/ai', async (route) => {
-    if (route.request().method() === 'GET') return route.fulfill({ json: { claude: true, groq: true, password: true, claudeModel: 'claude-opus-5-5' } });
+  await page.route('**/functions/v1/wonseo-ai', async (route) => { // the AI proxy (tested separately)
+    if (route.request().method() === 'GET') return route.fulfill({ json: { claude: true, groq: true, claudeLeftUsd: 0.5, groqLeft: 100 } });
     const body = route.request().postDataJSON();
     sent.push(body);
     const replies = {
@@ -75,7 +71,7 @@ try {
       ask: '광합성은 빛을 화학 에너지로 바꾸는 과정입니다 [#1 p.2]. 기회비용과도 연결됩니다 [#2 p.1].',
       explain: '1) 해석: 미토콘드리아는 세포의 에너지를 만든다.\n2) 핵심 어휘: **produce** 생산하다',
     };
-    await route.fulfill({ json: { text: replies[body.task] } });
+    await route.fulfill({ json: { text: replies[body.task], engine: body.engine ?? 'claude', ...(body.task === 'ask' ? { notice: '이번 달 Claude 사용량을 다 써서 무료 엔진(Groq)으로 처리했습니다.' } : {}) } });
   });
 
   await page.goto(base);
@@ -144,6 +140,7 @@ try {
   await page.getByLabel('서재의 모든 책').check();
   await page.getByRole('button', { name: '질문하기' }).click();
   await page.getByRole('button', { name: '[#2 p.1]' }).waitFor();
+  await page.getByRole('status').filter({ hasText: 'Claude 사용량을 다 써서' }).first().waitFor();
   const askBody = sent.find((b) => b.task === 'ask');
   assert.match(askBody.text, /\[#1 p\.2\]/);
   if (shots) await page.screenshot({ path: join(shots, '3-ask.png') });

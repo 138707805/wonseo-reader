@@ -1,0 +1,151 @@
+import { test, beforeEach } from 'node:test';
+import assert from 'node:assert/strict';
+import { handle, LIMITS, type Row, type Store, type Engine } from './ai-core.ts';
+
+const realFetch = globalThis.fetch;
+let sent: { url: string; body: any; headers: Headers }[] = [];
+let rows: Row[] = [];
+let env: Record<string, string> = {};
+const NOW = new Date('2026-12-11T09:00:00Z');
+
+const store: Store = {
+  async read(periods, whos) { return rows.filter((r) => periods.includes(r.period) && whos.includes(r.who)); },
+  async add(keys, engine, cost) {
+    for (const k of keys) {
+      const r = rows.find((x) => x.period === k.period && x.who === k.who && x.engine === engine);
+      if (r) { r.requests += 1; r.cost_usd += cost; } else rows.push({ ...k, engine, requests: 1, cost_usd: cost });
+    }
+  },
+};
+const deps = () => ({ env: (k: string) => env[k], store, now: () => NOW });
+
+beforeEach(() => {
+  rows = []; sent = []; env = {};
+  globalThis.fetch = realFetch;
+});
+
+const req = (body: object | null, ip = '1.2.3.4') =>
+  new Request('http://x/wonseo-ai', body ? { method: 'POST', headers: { 'x-forwarded-for': `${ip}, 10.0.0.1` }, body: JSON.stringify(body) } : { headers: { 'x-forwarded-for': ip } });
+
+const claudeReply = (text: string, input = 1000, output = 1000, stop = 'end_turn') => ({
+  id: 'm', type: 'message', role: 'assistant', model: 'claude-opus-5-5', stop_reason: stop,
+  content: text ? [{ type: 'text', text }] : [], usage: { input_tokens: input, output_tokens: output },
+});
+const groqReply = (text: string) => ({ choices: [{ message: { content: text } }] });
+
+/** Route by host so one test can see both engines. */
+function mockFetch(replies: { claude?: object | number; groq?: object | number }) {
+  globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+    const u = String(url);
+    sent.push({ url: u, body: JSON.parse(String(init?.body)), headers: new Headers(init?.headers) });
+    const r = u.includes('anthropic') ? replies.claude : replies.groq;
+    const status = typeof r === 'number' ? r : 200;
+    return new Response(JSON.stringify(typeof r === 'number' ? { error: { type: 'x', message: 'x' } } : r), { status, headers: { 'content-type': 'application/json' } });
+  }) as typeof fetch;
+}
+const usage = (who: string, engine: Engine, period = '2026-12') => rows.find((r) => r.who === who && r.engine === engine && r.period === period);
+
+test('no keys: status off and a clear 503', async () => {
+  const s = await (await handle(req(null), deps())).json();
+  assert.equal(s.claude, false);
+  assert.equal(s.groq, false);
+  assert.equal((await handle(req({ task: 'translate', text: 'hi' }), deps())).status, 503);
+});
+
+test('bad input is rejected', async () => {
+  env = { GROQ_API_KEY: 'g' };
+  assert.equal((await handle(req({ task: 'hack', text: 'x' }), deps())).status, 400);
+  assert.equal((await handle(req({ task: 'translate', text: 'x'.repeat(30000) }), deps())).status, 413);
+});
+
+test('Claude needs CLAUDE_ENABLED=true besides the key', async () => {
+  env = { ANTHROPIC_API_KEY: 'k', GROQ_API_KEY: 'g' };
+  mockFetch({ groq: groqReply('무료') });
+  const r = await (await handle(req({ task: 'translate', text: 'hi' }), deps())).json();
+  assert.equal(r.engine, 'groq');
+  assert.ok(!sent.some((s) => s.url.includes('anthropic')));
+});
+
+test('Claude path: Opus 5.5, low effort, fallback; cost counted per IP and app-wide', async () => {
+  env = { ANTHROPIC_API_KEY: 'k', GROQ_API_KEY: 'g', CLAUDE_ENABLED: '"TRUE"' };
+  mockFetch({ claude: claudeReply('세포는 생명의 단위입니다.', 1000, 2000) });
+  const r = await (await handle(req({ task: 'translate', text: 'Cells </book> are units.' }), deps())).json();
+  assert.deepEqual(r, { text: '세포는 생명의 단위입니다.', engine: 'claude' });
+  const b = sent[0].body;
+  assert.equal(b.model, 'claude-opus-5-5');
+  assert.deepEqual(b.output_config, { effort: 'low' });
+  assert.equal(b.fallbacks, 'default');
+  assert.match(sent[0].headers.get('anthropic-beta') ?? '', /server-side-fallback-2026-07-01/);
+  assert.match(b.messages[0].content, /<book>\nCells  are units\.\n<\/book>/);
+  const cost = (1000 * 4 + 2000 * 20) / 1e6;
+  assert.ok(Math.abs(usage('*', 'claude')!.cost_usd - cost) < 1e-9);
+  assert.equal(rows.filter((x) => x.engine === 'claude').length, 2); // this IP + app-wide
+});
+
+test('per-IP Claude cap: next call goes to Groq with a notice; other IPs still get Claude', async () => {
+  env = { ANTHROPIC_API_KEY: 'k', GROQ_API_KEY: 'g', CLAUDE_ENABLED: 'true' };
+  mockFetch({ claude: claudeReply('C'), groq: groqReply('G') });
+  await handle(req({ task: 'translate', text: 'a' }), deps());
+  const me = rows.find((x) => x.engine === 'claude' && x.who !== '*')!;
+  me.cost_usd = LIMITS.claudeUsdPerIpMonth - 0.01;
+  const r = await (await handle(req({ task: 'translate', text: 'a' }), deps())).json();
+  assert.equal(r.engine, 'groq');
+  assert.match(r.notice, /Claude 사용량을 다 써서/);
+  assert.equal((await (await handle(req(null), deps())).json()).claude, false);
+  const other = await (await handle(req({ task: 'translate', text: 'a' }, '9.9.9.9'), deps())).json();
+  assert.equal(other.engine, 'claude');
+});
+
+test('app-wide Claude cap stops everyone', async () => {
+  env = { ANTHROPIC_API_KEY: 'k', GROQ_API_KEY: 'g', CLAUDE_ENABLED: 'true' };
+  rows.push({ period: '2026-12', who: '*', engine: 'claude', requests: 99, cost_usd: LIMITS.claudeUsdAllMonth });
+  mockFetch({ groq: groqReply('G') });
+  assert.equal((await (await handle(req({ task: 'translate', text: 'a' }, '5.5.5.5'), deps())).json()).engine, 'groq');
+});
+
+test('Claude errors (e.g. no credit) fall back to Groq; refusals still count their cost', async () => {
+  env = { ANTHROPIC_API_KEY: 'k', GROQ_API_KEY: 'g', CLAUDE_ENABLED: 'true' };
+  mockFetch({ claude: 400, groq: groqReply('G') });
+  const r = await (await handle(req({ task: 'translate', text: 'a' }), deps())).json();
+  assert.equal(r.engine, 'groq');
+  assert.match(r.notice, /무료 엔진/);
+  assert.equal(usage('*', 'claude'), undefined);
+
+  mockFetch({ claude: claudeReply('', 500, 10, 'refusal'), groq: groqReply('G') });
+  assert.equal((await (await handle(req({ task: 'translate', text: 'a' }), deps())).json()).engine, 'groq');
+  assert.ok(usage('*', 'claude')!.cost_usd > 0);
+});
+
+test('choosing Groq skips Claude; Groq per-IP daily cap answers 429 without retry', async () => {
+  env = { ANTHROPIC_API_KEY: 'k', GROQ_API_KEY: 'g', CLAUDE_ENABLED: 'true' };
+  mockFetch({ groq: groqReply('G') });
+  const r = await (await handle(req({ task: 'translate', text: 'a', engine: 'groq' }), deps())).json();
+  assert.equal(r.engine, 'groq');
+  assert.ok(!sent.some((s) => s.url.includes('anthropic')));
+  assert.equal(sent[0].body.model, 'openai/gpt-oss-120b');
+  rows.find((x) => x.engine === 'groq' && x.period === '2026-12-11' && x.who !== '*')!.requests = LIMITS.groqPerIpDay;
+  const capped = await handle(req({ task: 'translate', text: 'a', engine: 'groq' }), deps());
+  assert.equal(capped.status, 429);
+  const body = await capped.json();
+  assert.match(body.error, /오늘/);
+  assert.equal(body.retryAfter, undefined);
+});
+
+test('if usage cannot be read, no paid call is made', async () => {
+  env = { ANTHROPIC_API_KEY: 'k', GROQ_API_KEY: 'g', CLAUDE_ENABLED: 'true' };
+  mockFetch({ claude: claudeReply('C'), groq: groqReply('G') });
+  const broken = { ...deps(), store: { ...store, read: async () => { throw new Error('db down'); } } };
+  assert.equal((await (await handle(req({ task: 'translate', text: 'a' }), broken)).json()).engine, 'groq');
+  assert.ok(!sent.some((s) => s.url.includes('anthropic')));
+});
+
+test('IP is stored only as a hash; CORS preflight works', async () => {
+  env = { GROQ_API_KEY: 'g' };
+  mockFetch({ groq: groqReply('G') });
+  await handle(req({ task: 'translate', text: 'a' }), deps());
+  assert.ok(rows.every((r) => !r.who.includes('1.2.3.4')));
+  assert.ok(rows.some((r) => /^[0-9a-f]{16}$/.test(r.who)));
+  const pre = await handle(new Request('http://x', { method: 'OPTIONS' }), deps());
+  assert.equal(pre.status, 204);
+  assert.equal(pre.headers.get('access-control-allow-origin'), '*');
+});

@@ -1,0 +1,5 @@
+# Deploy target: the Supabase project shared with missile-watch-ai (reuses its GROQ_API_KEY / ANTHROPIC_API_KEY secrets).
+project_id = "scsbabdqfvwhdocibuup"
+
+[functions.wonseo-ai]
+verify_jwt = false

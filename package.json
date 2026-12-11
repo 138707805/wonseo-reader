@@ -7,11 +7,11 @@
     "build": "next build",
     "start": "next start",
     "typecheck": "tsc --noEmit",
-    "test": "node --experimental-strip-types --test lib/*.test.ts app/api/ai/*.test.ts",
-    "e2e": "node scripts/e2e.mjs"
+    "test": "node --experimental-strip-types --test lib/*.test.ts supabase/functions/_shared/*.test.ts",
+    "e2e": "node scripts/e2e.mjs",
+    "deploy:edge": "bash scripts/deploy-edge.sh"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^1.20.0",
     "next": "^16.5.1",
     "pdfjs-dist": "^5.7.284",
     "react": "^19.3.1",
@@ -20,6 +20,7 @@
   "devDependencies": {
     "@types/node": "^26.6.12",
     "@types/react": "^19.3.3",
-    "typescript": "^5.9.3"
+    "typescript": "^5.9.3",
+    "@anthropic-ai/sdk": "^1.20.0"
   }
 }
