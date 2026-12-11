@@ -1,7 +1,7 @@
 'use client';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { all, get, put, type Book } from '@/lib/db';
 import { ai, getStatus, type Price } from '@/lib/ai';
 import { bestSentence, chunkPages, detectPageNumbers, fileForPrinted, fmtTokens, fmtUsd, isKorean, needsOcr, printedLabel, questionWords, rankPages, searchPages, splitQuiz, translateEstimate, glossaryFor, glossarySample, pageEdges, pageKind, parseGlossary, PAGE_KIND_LABEL } from '@/lib/text';
@@ -15,7 +15,7 @@ import { quote, inText, type Meta, type Style } from '@/lib/cite';
 import { sentenceAround, type Note, type Word } from '@/lib/study';
 import { saveFile } from '@/lib/save';
 
-type Tab = 'tr' | 'sum' | 'ask' | 'quiz' | 'find' | 'notes' | 'cite' | 'hidden';
+type Tab = 'tr' | 'sum' | 'ask' | 'quiz' | 'find' | 'notes' | 'cite' | 'glossary' | 'hidden' | 'all';
 type QuizItem = { q: string; pages: number[]; sentence: string; answer?: string; err?: string };
 const MAX_SUMMARY_PAGES = 60;
 const MAX_QUIZ = 20;
@@ -40,7 +40,6 @@ export default function Reader() {
   const [bookJump, setBookJump] = useState('');
   const [jumpNote, setJumpNote] = useState<{ page: number; text: string } | null>(null);
   const [view, setView] = useState<'text' | 'image'>('text');
-  const [pane, setPane] = useState<'left' | 'right'>('left');
   const [tab, setTab] = useState<Tab>('tr');
   const [query, setQuery] = useState('');
   const [auto, setAuto] = useState(false);
@@ -48,7 +47,6 @@ export default function Reader() {
   const [trRange, setTrRange] = useState({ from: 1, to: 1 });
   const [price, setPrice] = useState<Price>();
   useEffect(() => { getStatus().then((s) => setPrice(s.translatePrice)); }, []);
-  const [pair, setPair] = useState(true);
   const [collected, setCollected] = useState<{ p: number; t: string }[] | null>(null);
   const [glossary, setGlossary] = useState<string | null>(null); // null: not made yet for this book
   const [glossaryEdit, setGlossaryEdit] = useState('');
@@ -124,7 +122,6 @@ export default function Reader() {
       setPage(p); setJump(String(p)); setQuery(q); if (q) setTab('find');
       setSum({ from: p, to: Math.min(b.pageCount, p + 9), text: '' });
       setTrRange({ from: p, to: b.pageCount });
-      setPair(localStorage.getItem('pairView') !== '0');
       setAuto(localStorage.getItem('autoTranslate') === '1');
       const file = b.kind === 'hwp' ? undefined : await get<Blob>('files', id);
       setNoFile(b.kind !== 'hwp' && !file);
@@ -192,8 +189,9 @@ export default function Reader() {
   useEffect(() => {
     if (view !== 'image' || !pdf || !canvasRef.current || !imgWrapRef.current) return;
     const width = Math.min(imgWrapRef.current.parentElement!.clientWidth, 900);
+    if (!width) return; // hidden behind a tool on a phone: drawn when reading again
     import('@/lib/pdf').then(({ renderPage }) => renderPage(pdf, page, canvasRef.current!, width)).then((s) => { if (s) setScale(s); });
-  }, [view, pdf, page]);
+  }, [view, pdf, page, tab === 'tr']);
 
   // Keyboard paging.
   useEffect(() => {
@@ -310,7 +308,6 @@ export default function Reader() {
   function translateRange(from: number, to: number) {
     const a = Math.max(1, Math.min(from, to)), b = Math.min(book!.pageCount, Math.max(from, to), a + MAX_TRANSLATE_PAGES - 1);
     stopRef.current = false;
-    setCollected(null);
     setBulk(true);
     return run('해석할 장을 고르는 중…', async () => {
       const todo: number[] = [];
@@ -322,15 +319,24 @@ export default function Reader() {
       }
       setSkipped(Object.keys(skip).length ? `건너뛴 장: ${Object.entries(skip).map(([k, n]) => `${k} ${n}장`).join(', ')} (필요하면 그 장에서 따로 해석)` : '');
       const g = todo.length ? await ensureGlossary() : '';
+      let done = 0;
       for (const [i, p] of todo.entries()) {
         if (stopRef.current) break;
         setBusy(`해석하는 중… ${i + 1}/${todo.length}장 (${at(p)})`);
         const t = await translatePage(p, g);
         await put('cache', `${id}:tr:${p}`, t);
         if (pageRef.current === p) setTr(t);
+        done++;
       }
-      await showCollected();
+      await showCollected(); // refreshes the collected view if it is open
+      flash(`${stopRef.current ? '중지했습니다' : '범위 해석을 마쳤습니다'}: 새로 해석한 장 ${done}장. 위의 '해석 모아 보기·저장'에서 한 파일로 받을 수 있습니다.`);
     }).finally(() => setBulk(false));
+  }
+
+  function openCollected() {
+    setCollected(null);
+    setTab('all');
+    showCollected();
   }
 
   async function showCollected() {
@@ -447,7 +453,14 @@ export default function Reader() {
   function cite(p: number, k?: number) {
     const target = k ? askBooks[k - 1] : book;
     if (target && target.id !== id) router.push(`/book/${target.id}?p=${p}`);
-    else { go(p); setPane('left'); }
+    else openPage(p);
+  }
+
+  /** Show a page from a tool. A phone has room for one of them, so it goes back to reading. */
+  function openPage(p: number, v?: 'text' | 'image') {
+    go(p);
+    if (v) setView(v);
+    if (matchMedia('(max-width: 800px)').matches) setTab('tr');
   }
 
   function explainSel() {
@@ -462,31 +475,53 @@ export default function Reader() {
   const hits = tab === 'find' ? searchPages(book.pages.map((p) => p.text), query, 200) : [];
   const allHidden = book.pages.flatMap((p, i) => p.hidden.map((h) => ({ ...h, page: i + 1 })));
 
+  const reading = tab === 'tr';
+  const textView = view === 'text' || hwp || noFile;
+  const ko = tr ? tr.split(/\n{2,}/) : [];
+  const lead = cur.ocr && paras.length > 0 ? 1 : 0; // the scan note above the paragraphs takes a row too
+  // Paragraph i of the original and of the translation share a row, so each sits beside its own translation.
+  const aligned = reading && textView && ko.length > 0 && ko.length === paras.length;
+  const solo = reading && korean; // a Korean page needs no translation column
+  const rows = aligned ? { gridRow: `2 / span ${lead + paras.length}` } : undefined;
+  const order = (n: number) => ({ '--o': n }) as CSSProperties; // phone: original and translation paragraphs take turns
+  const kind = pageKind(cur.text);
+  const range = (() => {
+    const a = Math.max(1, Math.min(trRange.from, trRange.to)), b = Math.min(book.pageCount, Math.max(trRange.from, trRange.to), a + MAX_TRANSLATE_PAGES - 1);
+    return translateEstimate(book.pages.slice(a - 1, b).map((p) => p.text), price);
+  })();
+  const tabs: [Tab, string][] = [['tr', '원서·해석'], ['sum', '요약'], ['ask', '질문'], ['quiz', '퀴즈'], ['find', '찾기'], ['notes', `메모 ${notes.length + words.length || ''}`.trim()],
+    ['cite', '인용·관련 논문'], ['glossary', `용어집 ${glossary ? parseGlossary(glossary).length : ''}`.trim()], ['hidden', `숨은 글자 ${allHidden.length}`]];
+
   return (
     <>
-      <header className="bar row">
-        <Link href="/">← 서재</Link>
-        <span className="title" title={book.title}>{book.title}</span>
-        <span className="row" style={{ marginLeft: 'auto' }}>
-          <button onClick={() => go(page - 1)} disabled={page <= 1} aria-label="이전 장">◀</button>
-          <form className="row" onSubmit={(e) => { e.preventDefault(); go(Number(jump)); }} title="첨부한 파일에서 몇 번째 장인지(첫 장부터 센 번호)">
-            <span className="muted">파일</span>
-            <input type="number" min={1} max={book.pageCount} value={jump} onChange={(e) => setJump(e.target.value)} aria-label="파일 장 번호로 이동" />
-            <span className="muted">/ {book.pageCount}장</span>
-          </form>
-          <button onClick={() => go(page + 1)} disabled={page >= book.pageCount} aria-label="다음 장">▶</button>
-          {hasPrinted && (
-            <form className="row" onSubmit={(e) => { e.preventDefault(); if (Number(bookJump) > 0) toPrinted(Number(bookJump)); }} title="책에 인쇄된 쪽 번호">
-              <span className="muted">책</span>
-              <input type="number" min={1} value={bookJump} placeholder="–" onChange={(e) => setBookJump(e.target.value)} aria-label="책 쪽 번호로 이동" />
-              <span className="muted">쪽{printed[page - 1]?.step === 2 && `(~${printed[page - 1]!.n + 1})`}</span>
+      <header className="bar">
+        <div className="row">
+          <Link href="/">← 서재</Link>
+          <span className="title" title={book.title}>{book.title}</span>
+          <span className="row" style={{ marginLeft: 'auto' }}>
+            <button onClick={() => go(page - 1)} disabled={page <= 1} aria-label="이전 장">◀</button>
+            <form className="row" onSubmit={(e) => { e.preventDefault(); go(Number(jump)); }} title="첨부한 파일에서 몇 번째 장인지(첫 장부터 센 번호)">
+              <span className="muted">파일</span>
+              <input type="number" min={1} max={book.pageCount} value={jump} onChange={(e) => setJump(e.target.value)} aria-label="파일 장 번호로 이동" />
+              <span className="muted">/ {book.pageCount}장</span>
             </form>
-          )}
-        </span>
-        <div className="panes-switch row tabs" style={{ width: '100%', margin: 0 }}>
-          <button aria-selected={pane === 'left'} onClick={() => setPane('left')}>원문</button>
-          <button aria-selected={pane === 'right'} onClick={() => { setPane('right'); setSel(''); }}>해석·도구</button>
+            <button onClick={() => go(page + 1)} disabled={page >= book.pageCount} aria-label="다음 장">▶</button>
+            {hasPrinted && (
+              <form className="row" onSubmit={(e) => { e.preventDefault(); if (Number(bookJump) > 0) toPrinted(Number(bookJump)); }} title="책에 인쇄된 쪽 번호">
+                <span className="muted">책</span>
+                <input type="number" min={1} value={bookJump} placeholder="–" onChange={(e) => setBookJump(e.target.value)} aria-label="책 쪽 번호로 이동" />
+                <span className="muted">쪽{printed[page - 1]?.step === 2 && `(~${printed[page - 1]!.n + 1})`}</span>
+              </form>
+            )}
+          </span>
         </div>
+        {(busy || err) && (
+          <div className="row status">
+            {busy && <span role="status" className="muted">{busy}</span>}
+            {bulk && <button onClick={() => { stopRef.current = true; }}>중지</button>}
+            {err && <span role="alert" className="error">{err}</span>}
+          </div>
+        )}
       </header>
 
       {jumpNote?.page === page && <p className="ocrbar" role="status">{jumpNote.text}</p>}
@@ -499,238 +534,258 @@ export default function Reader() {
         </p>
       )}
 
-      <div className="reader" data-pane={pane}>
-        <section className="pane left">
-          {noFile ? (
-            <p className="muted">백업에서 가져온 책이라 원본 PDF가 이 기기에 없습니다. 글자·해석·메모는 그대로 쓸 수 있고, 서재에 같은 PDF 파일을 넣으면 원본 쪽 보기도 됩니다.</p>
-          ) : hwp ? (
-            <p className="muted">한글 문서는 글자로만 보여 줍니다. 쪽 나눔은 한글에 마지막으로 저장된 배치를 따르므로 한글 화면과 조금 다를 수 있습니다.</p>
-          ) : (
-            <div className="tabs">
-              <button aria-selected={view === 'text'} onClick={() => setView('text')}>글자로 보기</button>
-              <button aria-selected={view === 'image'} onClick={() => setView('image')}>원본 쪽 보기</button>
-            </div>
-          )}
-          {view === 'text' || hwp || noFile ? (
-            <div ref={textRef} className="original" lang={korean ? 'ko' : 'en'}>
-              {cur.ocr && paras.length > 0 && <p className="muted" lang="ko">스캔한 쪽이라 그림에서 읽은 글자입니다. 틀린 글자가 있을 수 있으니 중요한 곳은 &lsquo;원본 쪽 보기&rsquo;로 확인하세요.</p>}
-              {paras.length ? paras.map((p, i) => <p key={i}><Highlight text={p} q={tab === 'find' ? query : ''} marks={marks} /></p>) : (
-                <p className="muted" lang="ko">{hwp ? '이 쪽에는 글자가 없습니다(그림·도형만 있을 수 있음).' : ocr && !cur.ocr ? '스캔한 쪽입니다. 글자를 읽는 중이니 잠시 기다려 주세요…' : <>이 쪽에서 글자를 찾지 못했습니다(그림만 있는 쪽일 수 있음). &lsquo;원본 쪽 보기&rsquo;로 확인하세요.</>}</p>
-              )}
-              <p className="muted" lang="ko">원문의 단어나 문장을 드래그해서 고르면 해석·인용 복사·형광펜·단어장 버튼이 나옵니다.</p>
-            </div>
-          ) : (
-            <div ref={imgWrapRef} className="page-img">
-              <canvas ref={canvasRef} aria-label={`${at(page)} 원본`} />
-              {scale > 0 && cur.hidden.map((h, i) => (
-                <div key={i} className="hidden-box" title={`숨은 글자: ${h.text}`}
-                  style={{ left: h.rect[0] * scale, top: h.rect[1] * scale, width: Math.max(8, (h.rect[2] - h.rect[0]) * scale), height: Math.max(8, (h.rect[3] - h.rect[1]) * scale) }} />
-              ))}
-            </div>
-          )}
-          {cur.hidden.length > 0 && (
-            <div className="hidden-list" style={{ marginTop: 16 }}>
-              <strong className="error">이 쪽의 숨은 글자 {cur.hidden.length}곳</strong> <span className="muted">(사람 눈엔 안 보이게 넣은 글자 · AI에는 보내지 않음)</span>
-              <ul>{cur.hidden.map((h, i) => <li key={i}>&ldquo;{h.text}&rdquo; <span className="muted">— {h.reason}</span></li>)}</ul>
-            </div>
-          )}
+      <main className="read-wrap">
+        <section className="trbar" aria-label="해석 범위">
+          <div className="row">
+            <strong>해석할 범위</strong>
+            <span className="row">
+              <input type="number" min={1} max={book.pageCount} value={trRange.from} onChange={(e) => setTrRange({ ...trRange, from: Number(e.target.value) })} aria-label="해석 시작 장" />
+              장부터
+            </span>
+            <span className="row">
+              <input type="number" min={1} max={book.pageCount} value={trRange.to} onChange={(e) => setTrRange({ ...trRange, to: Number(e.target.value) })} aria-label="해석 끝 장" />
+              장까지
+            </span>
+            <button className="primary" onClick={() => translateRange(trRange.from, trRange.to)} disabled={!!busy}>범위 해석</button>
+            <button onClick={openCollected} disabled={!!busy}>해석 모아 보기·저장</button>
+          </div>
+          <p className="muted">이 범위 예상({range.pages}장, 이미 해석한 장 포함): 약 {fmtTokens(range.tokens)} 토큰 · Claude 약 {fmtUsd(range.claudeUsd)} · Groq 무료</p>
+          <div className="row muted">
+            <label className="row"><input type="checkbox" checked={auto} onChange={(e) => { setAuto(e.target.checked); localStorage.setItem('autoTranslate', e.target.checked ? '1' : '0'); }} /> 장을 넘기면 자동 해석</label>
+            <details>
+              <summary>안내</summary>
+              범위는 파일 장 번호입니다. 한 번에 최대 {MAX_TRANSLATE_PAGES}장, 이미 해석한 장과 판권·목차·찾아보기·참고문헌 장은 건너뜁니다.
+              해석은 이 기기에 저장되어 다시 열 때 바로 보입니다. Claude 한도를 다 쓰면 무료 엔진(Groq)으로 이어서 해석합니다.
+            </details>
+          </div>
+          {skipped && <p className="muted" role="status">{skipped}</p>}
         </section>
 
-        <section className="pane right">
-          <div className="row" style={{ marginBottom: 8 }}><EngineSelect /></div>
-          <div className="tabs" role="tablist">
-            {([['tr', '해석'], ['sum', '요약'], ['ask', '질문'], ['quiz', '퀴즈'], ['find', '찾기'], ['notes', `메모 ${notes.length + words.length || ''}`.trim()], ['cite', '인용·관련 논문'], ['hidden', `숨은 글자 ${allHidden.length}`]] as const).map(([t, label]) => (
-              <button key={t} role="tab" aria-selected={tab === t} onClick={() => setTab(t)}>{label}</button>
-            ))}
+        <div className="row toolrow">
+          <div className="tabs" role="tablist" aria-label="보기와 도구">
+            {tabs.map(([t, label]) => <button key={t} role="tab" aria-selected={tab === t} onClick={() => { setTab(t); setSel(''); }}>{label}</button>)}
           </div>
-          {busy && <p role="status" className="muted">{busy}</p>}
-          {err && <p role="alert" className="error">{err}</p>}
+          <span style={{ marginLeft: 'auto' }}><EngineSelect /></span>
+        </div>
 
-          {tab === 'tr' && (
-            <div className="stack">
-              <div className="row">
-                <button className="primary" onClick={translate} disabled={!!busy || !cur.text || korean}>{korean ? '한국어 쪽(해석 필요 없음)' : tr ? '다시 해석' : `${page}장 해석하기`}</button>
-                <label className="row muted"><input type="checkbox" checked={auto} onChange={(e) => { setAuto(e.target.checked); localStorage.setItem('autoTranslate', e.target.checked ? '1' : '0'); }} /> 장을 넘기면 자동 해석</label>
+        <div className={`reader${aligned ? ' aligned' : ''}${solo ? ' solo' : ''}`} data-mode={reading ? 'read' : 'tool'}>
+          <div className="col-head src">
+            <strong>원서</strong>
+            <span className="muted">{at(page)}</span>
+            {noFile ? (
+              <p className="muted">백업에서 가져온 책이라 원본 PDF가 이 기기에 없습니다. 글자·해석·메모는 그대로 쓸 수 있고, 서재에 같은 PDF 파일을 넣으면 원본 쪽 보기도 됩니다.</p>
+            ) : hwp ? (
+              <p className="muted">한글 문서는 글자로만 보여 줍니다. 쪽 나눔은 한글에 마지막으로 저장된 배치를 따르므로 한글 화면과 조금 다를 수 있습니다.</p>
+            ) : (
+              <div className="tabs">
+                <button aria-selected={view === 'text'} onClick={() => setView('text')}>글자로 보기</button>
+                <button aria-selected={view === 'image'} onClick={() => setView('image')}>원본 쪽 보기</button>
               </div>
-              <div className="row">
-                <span className="muted">여러 장 해석</span>
-                <input type="number" min={1} max={book.pageCount} value={trRange.from} onChange={(e) => setTrRange({ ...trRange, from: Number(e.target.value) })} aria-label="해석 시작 장" style={{ width: 72 }} />
-                ~
-                <input type="number" min={1} max={book.pageCount} value={trRange.to} onChange={(e) => setTrRange({ ...trRange, to: Number(e.target.value) })} aria-label="해석 끝 장" style={{ width: 72 }} />
-                <button onClick={() => translateRange(trRange.from, trRange.to)} disabled={!!busy}>범위 해석</button>
-                {bulk && <button onClick={() => { stopRef.current = true; }}>중지</button>}
-                <button className="link" onClick={showCollected} disabled={!!busy}>해석 모아 보기</button>
+            )}
+            {solo && <p className="muted">한국어 쪽이라 해석이 필요 없습니다.</p>}
+          </div>
+          {textView ? (
+            <div ref={textRef} className="original" lang={korean ? 'ko' : 'en'} style={rows}>
+              {lead > 0 && <p className="muted" lang="ko" style={order(1)}>스캔한 쪽이라 그림에서 읽은 글자입니다. 틀린 글자가 있을 수 있으니 중요한 곳은 &lsquo;원본 쪽 보기&rsquo;로 확인하세요.</p>}
+              {paras.length ? paras.map((p, i) => <p key={i} style={order(2 * i + 2)}><Highlight text={p} q={query} marks={marks} /></p>) : (
+                <p className="muted" lang="ko">{hwp ? '이 쪽에는 글자가 없습니다(그림·도형만 있을 수 있음).' : ocr && !cur.ocr ? '스캔한 쪽입니다. 글자를 읽는 중이니 잠시 기다려 주세요…' : <>이 쪽에서 글자를 찾지 못했습니다(그림만 있는 쪽일 수 있음). &lsquo;원본 쪽 보기&rsquo;로 확인하세요.</>}</p>
+              )}
+            </div>
+          ) : (
+            <div className="page-col">
+              <div ref={imgWrapRef} className="page-img">
+                <canvas ref={canvasRef} aria-label={`${at(page)} 원본`} />
+                {scale > 0 && cur.hidden.map((h, i) => (
+                  <div key={i} className="hidden-box" title={`숨은 글자: ${h.text}`}
+                    style={{ left: h.rect[0] * scale, top: h.rect[1] * scale, width: Math.max(8, (h.rect[2] - h.rect[0]) * scale), height: Math.max(8, (h.rect[3] - h.rect[1]) * scale) }} />
+                ))}
               </div>
-              {(() => {
-                const a = Math.max(1, Math.min(trRange.from, trRange.to)), b = Math.min(book.pageCount, Math.max(trRange.from, trRange.to), a + MAX_TRANSLATE_PAGES - 1);
-                const est = translateEstimate(book.pages.slice(a - 1, b).map((p) => p.text), price);
-                return <p className="muted">이 범위 예상({est.pages}장, 이미 해석한 장 포함): 약 {fmtTokens(est.tokens)} 토큰 · Claude 약 {fmtUsd(est.claudeUsd)} · Groq 무료</p>;
-              })()}
-              <p className="muted">한 번에 최대 {MAX_TRANSLATE_PAGES}장, 이미 해석한 장과 판권·목차·찾아보기·참고문헌 장은 건너뜁니다. 범위는 파일 장 번호입니다. Claude 한도를 다 쓰면 무료 엔진(Groq)으로 이어서 해석합니다.</p>
-              {skipped && <p className="muted" role="status">{skipped}</p>}
-              {pageKind(cur.text) && <p className="muted">이 장은 {PAGE_KIND_LABEL[pageKind(cur.text)!]}(으)로 보여 범위 해석에서는 건너뜁니다.</p>}
-              <details>
-                <summary>용어집 {glossary ? `${parseGlossary(glossary).length}개` : '(첫 해석 때 자동으로 만듦)'} · 책 전체에 같은 번역어</summary>
+            </div>
+          )}
+
+          {reading ? !solo && (
+            <>
+              <div className="col-head ko">
+                <strong>해석</strong>
+                {tr && <button onClick={translate} disabled={!!busy}>다시 해석</button>}
+              </div>
+              {tr ? (
+                <div className="translation" lang="ko" style={rows}>
+                  {aligned && lead > 0 && <p className="spacer" aria-hidden="true" />}
+                  {ko.map((t, i) => <p key={i} style={order(2 * i + 3)}>{t}</p>)}
+                </div>
+              ) : (
+                <div className="translation empty">
+                  <button className="primary" onClick={translate} disabled={!!busy || !cur.text}>{page}장 해석하기</button>
+                  {kind && <p className="muted">이 장은 {PAGE_KIND_LABEL[kind]}(으)로 보여 범위 해석에서는 건너뜁니다. 필요하면 이 버튼으로 해석하세요.</p>}
+                  <p className="muted">{cur.text ? '한 번 해석한 장은 저장되어 다시 열 때 바로 보입니다.' : '이 장에는 해석할 글자가 없습니다.'}</p>
+                </div>
+              )}
+            </>
+          ) : (
+            <div className="tool stack">
+              {tab === 'glossary' && (
                 <div className="stack">
+                  <p><strong>용어집</strong> {glossary ? `${parseGlossary(glossary).length}개` : '(첫 해석 때 자동으로 만듦)'} · 책 전체에 같은 번역어를 씁니다.</p>
                   <p className="muted">한 줄에 하나씩 &lsquo;English =&gt; 한국어&rsquo;. 고치면 이후 해석부터 반영됩니다(이미 해석한 장은 &lsquo;다시 해석&rsquo;).</p>
-                  <textarea aria-label="용어집" rows={8} value={glossaryEdit} onChange={(e) => setGlossaryEdit(e.target.value)} />
+                  <textarea aria-label="용어집" rows={14} style={{ width: '100%' }} value={glossaryEdit} onChange={(e) => setGlossaryEdit(e.target.value)} />
                   <div className="row">
-                    <button onClick={async () => { const g = parseGlossary(glossaryEdit).map((x) => `${x.en} => ${x.ko}`).join('\n'); await put('cache', `${id}:glossary`, g); setGlossary(g); setGlossaryEdit(g); }}>용어집 저장</button>
+                    <button className="primary" onClick={async () => { const g = parseGlossary(glossaryEdit).map((x) => `${x.en} => ${x.ko}`).join('\n'); await put('cache', `${id}:glossary`, g); setGlossary(g); setGlossaryEdit(g); flash('용어집을 저장했습니다.'); }}>용어집 저장</button>
                     <button disabled={!!busy} onClick={() => run('용어집 만드는 중…', async () => { setGlossary(null); const g = glossarySample(book.pages.map((p) => p.text)); const t = g ? await ai('glossary', { text: g }, onWait) : ''; const v = parseGlossary(t).map((x) => `${x.en} => ${x.ko}`).join('\n'); await put('cache', `${id}:glossary`, v); setGlossary(v); setGlossaryEdit(v); })}>다시 만들기</button>
                   </div>
                 </div>
-              </details>
-              {tr ? (
-                <div className="translation">
-                  <label className="row muted"><input type="checkbox" checked={pair} onChange={(e) => { setPair(e.target.checked); localStorage.setItem('pairView', e.target.checked ? '1' : '0'); }} /> 원문 문단과 번갈아 보기</label>
-                  {(() => {
-                    const ko = tr.split(/\n{2,}/);
-                    if (pair && ko.length === paras.length) {
-                      return ko.map((t, i) => <div key={i} className="pair"><p className="pair-src" lang="en">{paras[i]}</p><p>{t}</p></div>);
-                    }
-                    return ko.map((t, i) => <p key={i}>{t}</p>);
-                  })()}
-                </div>
-              ) : !busy && !korean && <p className="muted">아직 해석하지 않은 장입니다. 한 번 해석한 장은 저장되어 다시 열 때 바로 보입니다.</p>}
-              {collected && (
+              )}
+
+              {tab === 'all' && (collected ? (
                 <section className="card stack" aria-label="해석 모아 보기">
                   <div className="row">
                     <strong>해석한 장 {collected.length}/{book.pageCount}</strong>
                     <button style={{ marginLeft: 'auto' }} onClick={download} disabled={!collected.length}>텍스트 파일로 저장</button>
-                    <button onClick={() => setCollected(null)}>닫기</button>
+                    <button onClick={() => setTab('tr')}>닫기</button>
                   </div>
+                  {!collected.length && <p className="muted">아직 해석한 장이 없습니다. 위에서 범위를 정해 해석하세요.</p>}
                   {collected.map(({ p, t }) => (
                     <div key={p}>
-                      <button className="link" onClick={() => { go(p); setPane('left'); }}>{at(p)}</button>
+                      <button className="link" onClick={() => openPage(p)}>{at(p)}</button>
                       {t.split(/\n{2,}/).map((x, i) => <p key={i}>{x}</p>)}
                     </div>
                   ))}
                 </section>
-              )}
-            </div>
-          )}
+              ) : <p className="muted">불러오는 중…</p>)}
 
-          {tab === 'sum' && (
-            <div className="stack">
-              <div className="row">
-                <button onClick={() => summarize(page, page)} disabled={!!busy}>{page}장 요약</button>
-                <span className="muted">범위</span>
-                <input type="number" min={1} max={book.pageCount} value={sum.from} onChange={(e) => setSum({ ...sum, from: Number(e.target.value) })} aria-label="요약 시작 장" style={{ width: 72 }} />
-                ~
-                <input type="number" min={1} max={book.pageCount} value={sum.to} onChange={(e) => setSum({ ...sum, to: Number(e.target.value) })} aria-label="요약 끝 장" style={{ width: 72 }} />
-                <button className="primary" onClick={() => summarize(sum.from, sum.to)} disabled={!!busy}>범위 요약</button>
-              </div>
-              <p className="muted">한 번에 최대 {MAX_SUMMARY_PAGES}장(파일 장 번호). 단원(chapter) 단위로 범위를 잡으면 좋습니다.</p>
-              {sum.text && <div className="card"><Rich text={sum.text} onCite={cite} label={citeLabel} /></div>}
-            </div>
-          )}
-
-          {tab === 'ask' && (
-            <form className="stack" onSubmit={(e) => { e.preventDefault(); askQuestion(); }}>
-              <textarea rows={3} style={{ width: '100%' }} placeholder="예: 3장에서 저자가 말하는 핵심 주장은? / 'opportunity cost'의 정의는?" value={ask.q} onChange={(e) => setAsk({ ...ask, q: e.target.value })} aria-label="질문" />
-              <div className="row">
-                <label className="row"><input type="radio" checked={ask.scope === 'book'} onChange={() => setAsk({ ...ask, scope: 'book' })} /> 이 책</label>
-                <label className="row"><input type="radio" checked={ask.scope === 'all'} onChange={() => setAsk({ ...ask, scope: 'all' })} /> 서재의 모든 책</label>
-                <button className="primary" disabled={!!busy || !ask.q.trim()}>질문하기</button>
-              </div>
-              <p className="muted">책에서 관련 쪽을 찾아 그 내용만으로 답합니다. 답의 [12장 · 책 5쪽] 같은 표시를 누르면 그 장으로 갑니다.</p>
-              {ask.text && (
-                <div className="card">
-                  <Rich text={ask.text} onCite={cite} label={citeLabel} />
-                  {askBooks.length > 1 && <p className="muted">{askBooks.map((b, k) => `#${k + 1} ${b.title}`).join(' · ')}</p>}
-                </div>
-              )}
-            </form>
-          )}
-
-          {tab === 'quiz' && (
-            <div className="stack">
-              <form className="stack" onSubmit={(e) => { e.preventDefault(); solveQuiz(); }}>
-                <textarea rows={6} style={{ width: '100%' }} value={quizText} onChange={(e) => setQuizText(e.target.value)} aria-label="퀴즈 문제"
-                  onPaste={(e) => { const f = [...e.clipboardData.files].find((x) => x.type.startsWith('image/')); if (f) { e.preventDefault(); quizFromImage(f); } }}
-                  placeholder={'퀴즈 문제를 그대로 붙여 넣으세요. 여러 문제도 됩니다.\n1. Which organelle produces energy?\na) nucleus  b) mitochondria\n2. 기회비용이란?'} />
+            {tab === 'sum' && (
+              <div className="stack">
                 <div className="row">
-                  <label className="row muted"><input type="checkbox" checked={quizAi} onChange={(e) => setQuizAi(e.target.checked)} /> AI가 정답과 근거도 찾기</label>
-                  <button className="primary" disabled={!!busy || !quizText.trim()}>빠르게 찾기</button>
-                  <label className="button-like">
-                    문제 사진·캡처 넣기
-                    <input type="file" accept="image/*" className="visually-hidden" onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) quizFromImage(f); }} aria-label="문제 사진·캡처 넣기" />
-                  </label>
+                  <button onClick={() => summarize(page, page)} disabled={!!busy}>{page}장 요약</button>
+                  <span className="muted">범위</span>
+                  <input type="number" min={1} max={book.pageCount} value={sum.from} onChange={(e) => setSum({ ...sum, from: Number(e.target.value) })} aria-label="요약 시작 장" style={{ width: 72 }} />
+                  ~
+                  <input type="number" min={1} max={book.pageCount} value={sum.to} onChange={(e) => setSum({ ...sum, to: Number(e.target.value) })} aria-label="요약 끝 장" style={{ width: 72 }} />
+                  <button className="primary" onClick={() => summarize(sum.from, sum.to)} disabled={!!busy}>범위 요약</button>
                 </div>
-                <p className="muted">화면 캡처는 이 칸에 바로 붙여 넣어도(Ctrl+V) 글자로 바뀝니다. 사진에서 읽은 글자는 틀릴 수 있으니 한 번 훑어보고 찾으세요.</p>
-                {ocr && <p className="error">스캔본 글자를 아직 읽는 중입니다({ocr.total - ocr.done}장 남음). 다 읽기 전에는 그 쪽들이 찾기에서 빠집니다.</p>}
-                <p className="muted">관련 쪽은 AI 없이 바로 보여 주고, AI 정답은 이어서 채워집니다. 문제는 번호(1. 2. …)나 빈 줄로 나누고, 한 번에 {MAX_QUIZ}문제까지. &lsquo;45쪽&rsquo;처럼 쪽을 적으면 책에 인쇄된 그 쪽을 먼저 봅니다. AI 답은 틀릴 수 있으니 근거 표시를 눌러 꼭 확인하세요.</p>
-              </form>
-              {quiz.map((it, i) => (
-                <section key={i} className="card stack" aria-label={`문제 ${i + 1}`}>
-                  <strong style={{ whiteSpace: 'pre-wrap' }}>{it.q}</strong>
-                  {it.pages.length > 0 ? (
-                    <div className="row"><span className="muted">관련 장</span>{it.pages.map((p) => <button key={p} className="link" onClick={() => cite(p)}>{at(p)}</button>)}</div>
-                  ) : !it.err && <p className="muted">관련 쪽을 아직 못 찾았습니다.</p>}
-                  {it.sentence && <p className="muted">&ldquo;{it.sentence}&rdquo; <span>({at(it.pages[0])})</span></p>}
-                  {it.answer ? <Rich text={it.answer} onCite={cite} label={citeLabel} /> : it.err ? <p className="error">{it.err}</p> : busy && <p className="muted">AI 답 기다리는 중…</p>}
-                </section>
-              ))}
-            </div>
-          )}
+                <p className="muted">한 번에 최대 {MAX_SUMMARY_PAGES}장(파일 장 번호). 단원(chapter) 단위로 범위를 잡으면 좋습니다.</p>
+                {sum.text && <div className="card"><Rich text={sum.text} onCite={cite} label={citeLabel} /></div>}
+              </div>
+            )}
 
-          {tab === 'find' && (
-            <div className="stack">
-              <form className="row" onSubmit={(e) => { e.preventDefault(); if (query.trim().length > 1) meaningSearch(); }}>
-                <input type="search" style={{ flex: 1, minWidth: 0 }} placeholder="이 책에서 찾기 (단어·구절, 한국어로 뜻도 가능)" value={query} onChange={(e) => setQuery(e.target.value)} aria-label="이 책에서 찾기" autoFocus />
-                <button disabled={query.trim().length < 2 || !!busy}>뜻으로 찾기</button>
+            {tab === 'ask' && (
+              <form className="stack" onSubmit={(e) => { e.preventDefault(); askQuestion(); }}>
+                <textarea rows={3} style={{ width: '100%' }} placeholder="예: 3장에서 저자가 말하는 핵심 주장은? / 'opportunity cost'의 정의는?" value={ask.q} onChange={(e) => setAsk({ ...ask, q: e.target.value })} aria-label="질문" />
+                <div className="row">
+                  <label className="row"><input type="radio" checked={ask.scope === 'book'} onChange={() => setAsk({ ...ask, scope: 'book' })} /> 이 책</label>
+                  <label className="row"><input type="radio" checked={ask.scope === 'all'} onChange={() => setAsk({ ...ask, scope: 'all' })} /> 서재의 모든 책</label>
+                  <button className="primary" disabled={!!busy || !ask.q.trim()}>질문하기</button>
+                </div>
+                <p className="muted">책에서 관련 쪽을 찾아 그 내용만으로 답합니다. 답의 [12장 · 책 5쪽] 같은 표시를 누르면 그 장으로 갑니다.</p>
+                {ask.text && (
+                  <div className="card">
+                    <Rich text={ask.text} onCite={cite} label={citeLabel} />
+                    {askBooks.length > 1 && <p className="muted">{askBooks.map((b, k) => `#${k + 1} ${b.title}`).join(' · ')}</p>}
+                  </div>
+                )}
               </form>
-              <p className="muted">글자가 똑같은 곳은 바로 나옵니다. &lsquo;뜻으로 찾기&rsquo;는 AI가 같은 뜻의 영어·한국어 표현으로 바꿔 관련된 장을 찾습니다(보내는 것은 찾는 말뿐).</p>
-              {meaning?.q === query.trim() && (
-                <section className="card stack" aria-label="뜻으로 찾은 장">
-                  <p className="muted">찾은 표현: {meaning.words.join(', ')}</p>
-                  {meaning.hits.length ? (
-                    <ul className="hits">
-                      {meaning.hits.map((h) => (
-                        <li key={h.page}><button className="link" onClick={() => { go(h.page); setPane('left'); setView('text'); }}>{at(h.page)}</button> <span className="muted">{h.sentence.slice(0, 220)}</span></li>
-                      ))}
-                    </ul>
-                  ) : <p>관련된 장을 찾지 못했습니다. 다른 말로 찾아 보세요.</p>}
-                </section>
-              )}
-              {query.trim().length > 1 && <p className="muted">글자가 같은 곳 {hits.length}{hits.length === 200 ? '+' : ''}곳</p>}
-              <ul className="hits">
-                {hits.map((h, i) => (
-                  <li key={i}><button className="link" onClick={() => { go(h.page); setPane('left'); setView('text'); }}>{at(h.page)}</button> <span className="muted"><Highlight text={h.snippet} q={query} /></span></li>
+            )}
+
+            {tab === 'quiz' && (
+              <div className="stack">
+                <form className="stack" onSubmit={(e) => { e.preventDefault(); solveQuiz(); }}>
+                  <textarea rows={6} style={{ width: '100%' }} value={quizText} onChange={(e) => setQuizText(e.target.value)} aria-label="퀴즈 문제"
+                    onPaste={(e) => { const f = [...e.clipboardData.files].find((x) => x.type.startsWith('image/')); if (f) { e.preventDefault(); quizFromImage(f); } }}
+                    placeholder={'퀴즈 문제를 그대로 붙여 넣으세요. 여러 문제도 됩니다.\n1. Which organelle produces energy?\na) nucleus  b) mitochondria\n2. 기회비용이란?'} />
+                  <div className="row">
+                    <label className="row muted"><input type="checkbox" checked={quizAi} onChange={(e) => setQuizAi(e.target.checked)} /> AI가 정답과 근거도 찾기</label>
+                    <button className="primary" disabled={!!busy || !quizText.trim()}>빠르게 찾기</button>
+                    <label className="button-like">
+                      문제 사진·캡처 넣기
+                      <input type="file" accept="image/*" className="visually-hidden" onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) quizFromImage(f); }} aria-label="문제 사진·캡처 넣기" />
+                    </label>
+                  </div>
+                  <p className="muted">화면 캡처는 이 칸에 바로 붙여 넣어도(Ctrl+V) 글자로 바뀝니다. 사진에서 읽은 글자는 틀릴 수 있으니 한 번 훑어보고 찾으세요.</p>
+                  {ocr && <p className="error">스캔본 글자를 아직 읽는 중입니다({ocr.total - ocr.done}장 남음). 다 읽기 전에는 그 쪽들이 찾기에서 빠집니다.</p>}
+                  <p className="muted">관련 쪽은 AI 없이 바로 보여 주고, AI 정답은 이어서 채워집니다. 문제는 번호(1. 2. …)나 빈 줄로 나누고, 한 번에 {MAX_QUIZ}문제까지. &lsquo;45쪽&rsquo;처럼 쪽을 적으면 책에 인쇄된 그 쪽을 먼저 봅니다. AI 답은 틀릴 수 있으니 근거 표시를 눌러 꼭 확인하세요.</p>
+                </form>
+                {quiz.map((it, i) => (
+                  <section key={i} className="card stack" aria-label={`문제 ${i + 1}`}>
+                    <strong style={{ whiteSpace: 'pre-wrap' }}>{it.q}</strong>
+                    {it.pages.length > 0 ? (
+                      <div className="row"><span className="muted">관련 장</span>{it.pages.map((p) => <button key={p} className="link" onClick={() => cite(p)}>{at(p)}</button>)}</div>
+                    ) : !it.err && <p className="muted">관련 쪽을 아직 못 찾았습니다.</p>}
+                    {it.sentence && <p className="muted">&ldquo;{it.sentence}&rdquo; <span>({at(it.pages[0])})</span></p>}
+                    {it.answer ? <Rich text={it.answer} onCite={cite} label={citeLabel} /> : it.err ? <p className="error">{it.err}</p> : busy && <p className="muted">AI 답 기다리는 중…</p>}
+                  </section>
                 ))}
-              </ul>
-            </div>
-          )}
+              </div>
+            )}
 
-          {tab === 'notes' && (
-            <NotesPanel title={book.title} notes={notes} onNotes={saveNotes} words={words} onWords={saveWords} label={at}
-              go={(p) => { go(p); setPane('left'); setView('text'); }} cite={citeAt} copyQuote={copyQuote} />
-          )}
-
-          {tab === 'cite' && meta !== undefined && (
-            <div className="stack">
-              <CitePanel book={book} meta={meta} onSave={saveMeta} style={citeStyle} onStyle={(s) => { setCiteStyle(s); localStorage.setItem('citeStyle', s); }} />
-              <RelatedPanel doi={meta?.doi} />
-            </div>
-          )}
-
-          {tab === 'hidden' && (
-            <div className="stack">
-              <p className="muted">
-                흰 글씨, 아주 작은 글씨, 가려진 글씨, 페이지 밖 글씨, 한글 문서의 &lsquo;숨은 설명&rsquo;처럼 사람 눈에는 안 보이지만 프로그램은 읽는 글자입니다.
-                AI에게 몰래 지시를 넣는 데 쓰일 수 있어 AI에는 보내지 않습니다. 과제 파일이라면 교수님이 AI 사용 확인용으로 넣었을 수 있으니 수업 규칙을 따르세요.
-              </p>
-              {allHidden.length === 0 ? <p>이 책에서는 숨은 글자를 찾지 못했습니다.</p> : (
+            {tab === 'find' && (
+              <div className="stack">
+                <form className="row" onSubmit={(e) => { e.preventDefault(); if (query.trim().length > 1) meaningSearch(); }}>
+                  <input type="search" style={{ flex: 1, minWidth: 0 }} placeholder="이 책에서 찾기 (단어·구절, 한국어로 뜻도 가능)" value={query} onChange={(e) => setQuery(e.target.value)} aria-label="이 책에서 찾기" autoFocus />
+                  <button disabled={query.trim().length < 2 || !!busy}>뜻으로 찾기</button>
+                </form>
+                <p className="muted">글자가 똑같은 곳은 바로 나옵니다. &lsquo;뜻으로 찾기&rsquo;는 AI가 같은 뜻의 영어·한국어 표현으로 바꿔 관련된 장을 찾습니다(보내는 것은 찾는 말뿐).</p>
+                {meaning?.q === query.trim() && (
+                  <section className="card stack" aria-label="뜻으로 찾은 장">
+                    <p className="muted">찾은 표현: {meaning.words.join(', ')}</p>
+                    {meaning.hits.length ? (
+                      <ul className="hits">
+                        {meaning.hits.map((h) => (
+                          <li key={h.page}><button className="link" onClick={() => openPage(h.page, 'text')}>{at(h.page)}</button> <span className="muted">{h.sentence.slice(0, 220)}</span></li>
+                        ))}
+                      </ul>
+                    ) : <p>관련된 장을 찾지 못했습니다. 다른 말로 찾아 보세요.</p>}
+                  </section>
+                )}
+                {query.trim().length > 1 && <p className="muted">글자가 같은 곳 {hits.length}{hits.length === 200 ? '+' : ''}곳</p>}
                 <ul className="hits">
-                  {allHidden.map((h, i) => (
-                    <li key={i}><button className="link" onClick={() => { go(h.page); setView(hwp ? 'text' : 'image'); setPane('left'); }}>{at(h.page)}</button> &ldquo;{h.text}&rdquo; <span className="muted">— {h.reason}</span></li>
+                  {hits.map((h, i) => (
+                    <li key={i}><button className="link" onClick={() => openPage(h.page, 'text')}>{at(h.page)}</button> <span className="muted"><Highlight text={h.snippet} q={query} /></span></li>
                   ))}
                 </ul>
-              )}
+              </div>
+            )}
+
+            {tab === 'notes' && (
+              <NotesPanel title={book.title} notes={notes} onNotes={saveNotes} words={words} onWords={saveWords} label={at}
+                go={(p) => openPage(p, 'text')} cite={citeAt} copyQuote={copyQuote} />
+            )}
+
+            {tab === 'cite' && meta !== undefined && (
+              <div className="stack">
+                <CitePanel book={book} meta={meta} onSave={saveMeta} style={citeStyle} onStyle={(s) => { setCiteStyle(s); localStorage.setItem('citeStyle', s); }} />
+                <RelatedPanel doi={meta?.doi} />
+              </div>
+            )}
+
+            {tab === 'hidden' && (
+              <div className="stack">
+                <p className="muted">
+                  흰 글씨, 아주 작은 글씨, 가려진 글씨, 페이지 밖 글씨, 한글 문서의 &lsquo;숨은 설명&rsquo;처럼 사람 눈에는 안 보이지만 프로그램은 읽는 글자입니다.
+                  AI에게 몰래 지시를 넣는 데 쓰일 수 있어 AI에는 보내지 않습니다. 과제 파일이라면 교수님이 AI 사용 확인용으로 넣었을 수 있으니 수업 규칙을 따르세요.
+                </p>
+                {allHidden.length === 0 ? <p>이 책에서는 숨은 글자를 찾지 못했습니다.</p> : (
+                  <ul className="hits">
+                    {allHidden.map((h, i) => (
+                      <li key={i}><button className="link" onClick={() => openPage(h.page, hwp ? 'text' : 'image')}>{at(h.page)}</button> &ldquo;{h.text}&rdquo; <span className="muted">— {h.reason}</span></li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
             </div>
           )}
-        </section>
-      </div>
+
+          <div className="after">
+            {cur.hidden.length > 0 && (
+              <div className="hidden-list">
+                <strong className="error">이 쪽의 숨은 글자 {cur.hidden.length}곳</strong> <span className="muted">(사람 눈엔 안 보이게 넣은 글자 · AI에는 보내지 않음)</span>
+                <ul>{cur.hidden.map((h, i) => <li key={i}>&ldquo;{h.text}&rdquo; <span className="muted">— {h.reason}</span></li>)}</ul>
+              </div>
+            )}
+            {textView && paras.length > 0 && <p className="muted">원서의 단어나 문장을 드래그해서 고르면 해석·인용 복사·형광펜·단어장 버튼이 나옵니다.</p>}
+          </div>
+        </div>
+      </main>
 
       {sel && !explain && (
         <div className="selbar" role="toolbar" aria-label="선택한 부분" onMouseDown={(e) => e.preventDefault()}>

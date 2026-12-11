@@ -172,15 +172,23 @@ try {
   await page.getByRole('button', { name: '이전 장' }).click();
   await page.getByText('세포는 생명의 기본 단위입니다.').waitFor();
   assert.equal(sent.length, before);
-  assert.equal(await page.locator('.pair').count(), 2, 'original and Korean paragraphs side by side');
+  // Original on the left, translation on the right: paragraph i of each on the same row.
+  await page.locator('.reader.aligned').waitFor();
+  assert.equal(await page.locator('.translation p').count(), 2);
+  for (const i of [0, 1]) {
+    const [src, ko] = await Promise.all([page.locator('.original p').nth(i).boundingBox(), page.locator('.translation p').nth(i).boundingBox()]);
+    assert.ok(Math.abs(src.y - ko.y) < 2 && ko.x > src.x + src.width, `paragraph ${i + 1} and its translation side by side`);
+  }
 
   // Range translation skips cached pages; collected view and download.
   await page.getByLabel('해석 시작 장').fill('1');
   await page.getByLabel('해석 끝 장').fill('2');
   await page.getByText(/^이 범위 예상\(2장, 이미 해석한 장 포함\): 약 [\d,]+ 토큰/).waitFor();
   await page.getByRole('button', { name: '범위 해석' }).click();
-  await page.getByText('해석한 장 2/2').waitFor();
+  await page.getByRole('status').filter({ hasText: '범위 해석을 마쳤습니다: 새로 해석한 장 1장' }).waitFor();
   assert.equal(sent.length - before, 1, 'only the untranslated page is sent');
+  await page.getByRole('button', { name: '해석 모아 보기·저장' }).click();
+  await page.getByText('해석한 장 2/2').waitFor();
   const download = page.waitForEvent('download');
   await page.getByRole('button', { name: '텍스트 파일로 저장' }).click();
   assert.match((await download).suggestedFilename(), /해석\.txt$/);
@@ -396,7 +404,8 @@ try {
   assert.match(await page.locator('.hidden-list').innerText(), /칠득이[\s\S]*배경과 같은 색[\s\S]*팔푼이[\s\S]*작은/);
   assert.equal(await page.getByRole('button', { name: '원본 쪽 보기' }).count(), 0, 'no page image for 한글 files');
   await page.getByRole('tab', { name: '해석' }).click(); // opened from search, so the 찾기 tab was showing
-  assert.ok(await page.getByRole('button', { name: '한국어 쪽(해석 필요 없음)' }).isDisabled());
+  await page.getByText('한국어 쪽이라 해석이 필요 없습니다.').waitFor();
+  assert.equal(await page.getByRole('button', { name: /장 해석하기/ }).count(), 0, 'no translate button on a Korean page');
   if (shots) await page.screenshot({ path: join(shots, '6-hwpx.png') });
   // Korean question words reach the ranker: the excerpt sent to the AI is this page.
   await page.getByRole('tab', { name: '질문' }).click();
@@ -457,6 +466,8 @@ try {
   const rangeFrom = sent.length;
   await page.getByRole('button', { name: '범위 해석' }).click();
   await page.getByText('건너뛴 장: 판권 1장, 참고문헌 1장 (필요하면 그 장에서 따로 해석)').waitFor();
+  await page.getByRole('status').filter({ hasText: '범위 해석을 마쳤습니다' }).waitFor();
+  await page.getByRole('button', { name: '해석 모아 보기·저장' }).click();
   await page.getByText('해석한 장 1/3').waitFor();
   const rangeSent = sent.slice(rangeFrom).filter((b) => b.task === 'translate');
   assert.equal(rangeSent.length, 1);
@@ -580,9 +591,14 @@ try {
   const phone = page; // same context: books live in this browser profile's IndexedDB
   await phone.setViewportSize({ width: 390, height: 844 });
   await phone.getByText('Opportunity cost is the value').waitFor();
-  await phone.getByRole('button', { name: '해석·도구' }).click();
-  await phone.getByRole('tab', { name: '해석' }).waitFor();
+  await phone.getByLabel('해석 시작 장').waitFor(); // the range bar is on top
+  assert.ok(await phone.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'no sideways scrolling on a phone');
   if (shots) await phone.screenshot({ path: join(shots, '5-phone.png') });
+  await phone.getByRole('tab', { name: '요약' }).click(); // a tool takes the whole phone screen
+  await phone.getByRole('button', { name: '범위 요약' }).waitFor();
+  assert.equal(await phone.getByText('Opportunity cost is the value').isVisible(), false);
+  await phone.getByRole('tab', { name: '해석' }).click();
+  await phone.getByText('Opportunity cost is the value').waitFor();
 
   // Admin page: email link login, usage, settings (Supabase Auth and the admin API are mocked; the API is tested in ai-core.test.ts).
   const otp = [];
