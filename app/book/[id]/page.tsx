@@ -4,7 +4,7 @@ import { useParams, useRouter } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { all, get, put, type Book } from '@/lib/db';
 import { ai } from '@/lib/ai';
-import { chunkPages, isKorean, questionWords, rankPages, searchPages } from '@/lib/text';
+import { chunkPages, fmtTokens, fmtUsd, isKorean, questionWords, rankPages, searchPages, translateEstimate } from '@/lib/text';
 import type { Pdf } from '@/lib/pdf';
 import { Rich } from '@/components/Rich';
 import { EngineSelect } from '@/components/EngineSelect';
@@ -326,6 +326,11 @@ export default function Reader() {
                 {bulk && <button onClick={() => { stopRef.current = true; }}>중지</button>}
                 <button className="link" onClick={showCollected} disabled={!!busy}>해석 모아 보기</button>
               </div>
+              {(() => {
+                const a = Math.max(1, Math.min(trRange.from, trRange.to)), b = Math.min(book.pageCount, Math.max(trRange.from, trRange.to), a + MAX_TRANSLATE_PAGES - 1);
+                const est = translateEstimate(book.pages.slice(a - 1, b).map((p) => p.text));
+                return <p className="muted">이 범위 예상({est.pages}쪽, 이미 해석한 쪽 포함): 약 {fmtTokens(est.tokens)} 토큰 · Claude 약 {fmtUsd(est.claudeUsd)} · Groq 무료</p>;
+              })()}
               <p className="muted">한 번에 최대 {MAX_TRANSLATE_PAGES}쪽, 이미 해석한 쪽은 건너뜁니다. Claude 한도를 다 쓰면 무료 엔진(Groq)으로 이어서 해석합니다.</p>
               {tr ? (
                 <div className="translation">

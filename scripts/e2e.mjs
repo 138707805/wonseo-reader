@@ -81,6 +81,8 @@ try {
   await page.getByText('Economics 101', { exact: true }).waitFor({ timeout: 60000 });
   await page.getByText('Biology Basics', { exact: true }).waitFor();
   await page.getByText('숨은 글자 3곳').waitFor();
+  const estimate = page.getByText(/^전체 해석 예상\(\d+쪽\): 약 [\d,.만]+ 토큰 · Claude 약 \$(\d+\.\d\d|0\.01 미만) · Groq 무료$/);
+  assert.equal(await estimate.count(), 2, 'each English book shows its translation estimate');
 
   // Search across both books.
   await page.getByLabel('모든 책에서 찾기').fill('energy');
@@ -120,6 +122,7 @@ try {
   // Range translation skips cached pages; collected view and download.
   await page.getByLabel('해석 시작 쪽').fill('1');
   await page.getByLabel('해석 끝 쪽').fill('2');
+  await page.getByText(/^이 범위 예상\(2쪽, 이미 해석한 쪽 포함\): 약 [\d,]+ 토큰/).waitFor();
   await page.getByRole('button', { name: '범위 해석' }).click();
   await page.getByText('해석한 쪽 2/2').waitFor();
   assert.equal(sent.length - before, 1, 'only the untranslated page is sent');
@@ -182,6 +185,9 @@ try {
   await page.getByRole('link', { name: 'hidden', exact: true }).first().waitFor({ timeout: 30000 });
   assert.equal(await page.getByRole('link', { name: 'hidden', exact: true }).count(), 2);
   assert.equal(await page.getByText('숨은 글자 2곳').count(), 2);
+  // hidden.hwpx is Korean (no translation, no estimate); hidden.hwp's visible text is Latin letters ("GHI LMN …"), so it gets one.
+  const hangulCards = page.locator('.card.book', { hasText: '· 한글' });
+  assert.equal(await hangulCards.filter({ hasText: '전체 해석 예상' }).count(), 1);
   await page.getByLabel('모든 책에서 찾기').fill('육손이');
   await page.locator('.hits a').first().click();
   await page.locator('.original').getByText('육손이', { exact: false }).waitFor();

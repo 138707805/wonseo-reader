@@ -2,7 +2,7 @@
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { all, deleteBook, put, type Book } from '@/lib/db';
-import { searchPages, type Hit } from '@/lib/text';
+import { fmtTokens, fmtUsd, searchPages, translateEstimate, type Hit } from '@/lib/text';
 import { EngineSelect } from '@/components/EngineSelect';
 
 type Job = { name: string; done: number; total: number; error?: string };
@@ -118,6 +118,7 @@ export default function Library() {
             const hidden = b.pages.reduce((n, p) => n + p.hidden.length, 0);
             const last = Number(localStorage.getItem(`last:${b.id}`)) || 1;
             const scanned = b.pages.filter((p) => !p.text).length;
+            const est = translateEstimate(b.pages.map((p) => p.text));
             return (
               <article key={b.id} className="card book">
                 <h3><Link href={`/book/${b.id}?p=${last}`}>{b.title}</Link></h3>
@@ -125,6 +126,11 @@ export default function Library() {
                   <span>{b.pageCount}쪽{b.kind === 'hwp' && ' · 한글'}</span>
                   {last > 1 && <span>· 이어 읽기 p.{last}</span>}
                 </div>
+                {est.pages > 0 && (
+                  <p className="muted" style={{ margin: '6px 0 0' }}>
+                    전체 해석 예상({est.pages}쪽): 약 {fmtTokens(est.tokens)} 토큰 · Claude 약 {fmtUsd(est.claudeUsd)} · Groq 무료
+                  </p>
+                )}
                 <div className="row" style={{ marginTop: 8 }}>
                   {hidden > 0 && <span className="badge danger">숨은 글자 {hidden}곳</span>}
                   {scanned > 0 && <span className="badge" title="글자를 뽑지 못한 쪽(스캔본일 수 있음)">글자 없는 쪽 {scanned}</span>}

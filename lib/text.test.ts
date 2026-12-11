@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { toParagraphs, inkContrast, hiddenReason, searchPages, rankPages, chunkPages, stripZeroWidth, isKorean, questionWords, edgeRepeats } from './text.ts';
+import { toParagraphs, inkContrast, hiddenReason, searchPages, rankPages, chunkPages, stripZeroWidth, isKorean, questionWords, edgeRepeats, translateEstimate, fmtTokens, fmtUsd } from './text.ts';
 
 test('toParagraphs splits on big gaps and re-joins hyphens', () => {
   const out = toParagraphs([
@@ -100,4 +100,15 @@ test('toParagraphs: one paragraph gap among few lines splits; a sentence carried
   assert.equal(toParagraphs([L(720, 'One line'), L(704, 'two.'), L(660, 'New para.')]), 'One line two.\n\nNew para.');
   assert.equal(toParagraphs([L(100, 'end of column ne-'), L(700, 'glect costs.', 320)]), 'end of column neglect costs.');
   assert.equal(toParagraphs([L(100, 'Done.'), L(700, 'next part', 320)]), 'Done.\n\nnext part');
+});
+
+test('translateEstimate: matches the measured page cost and skips Korean or empty pages', () => {
+  const en = 'The concept is deceptively simple, yet it underlies nearly every argument. '.repeat(49); // ~3,700 chars
+  const e = translateEstimate([en, '이 쪽은 한국어로 쓰여 있습니다.', '  ']);
+  assert.equal(e.pages, 1);
+  assert.ok(Math.abs(e.claudeUsd - 0.0413) < 0.006, String(e.claudeUsd));
+  assert.equal(fmtTokens(123_456), '12.3만');
+  assert.equal(fmtTokens(9_500), '9,500');
+  assert.equal(fmtUsd(0.004), '$0.01 미만');
+  assert.equal(fmtUsd(3.456), '$3.46');
 });

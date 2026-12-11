@@ -51,6 +51,21 @@ export function toParagraphs(lines: Line[]): string {
   return paras.map((p) => p.replace(/­/g, '').replace(/\s+/g, ' ')).join('\n\n');
 }
 
+/**
+ * Rough Claude cost of translating pages, from a measured page (3,674 chars: ~1,200 tokens in, ~1,840 out incl. thinking, $0.041).
+ * Korean and empty pages are not translated, so they are not counted. Prices must match CLAUDE_PRICE in ai-core.ts.
+ */
+export function translateEstimate(texts: string[]) {
+  const ts = texts.filter((t) => t.trim() && !isKorean(t));
+  const chars = ts.reduce((n, t) => n + t.length, 0);
+  const input = chars / 4 + 300 * ts.length, output = chars / 2;
+  return { pages: ts.length, tokens: Math.round(input + output), claudeUsd: (input * 4 + output * 20) / 1e6 };
+}
+
+export const fmtTokens = (n: number) => (n >= 10_000 ? `${(n / 10_000).toFixed(1).replace(/\.0$/, '')}만` : n.toLocaleString('ko-KR'));
+
+export const fmtUsd = (usd: number) => (usd < 0.01 ? '$0.01 미만' : `$${usd.toFixed(2)}`);
+
 export const edgeKey = (t: string) => t.replace(/\d+/g, '#').replace(/\s+/g, ' ').trim().toLowerCase();
 
 /** Running headers/footers and page numbers: keys of lines near the top or bottom edge that repeat across pages (digits ignored). */
