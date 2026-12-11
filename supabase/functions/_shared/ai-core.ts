@@ -37,7 +37,7 @@ const TASKS: Record<string, string> = {
   summarize:
     'Summarize the book text in Korean as 5-10 bullet points, main argument first. Pages are marked [p.N]; end each bullet with the page it comes from, like [p.12].',
   keywords:
-    'The student asked a question (inside <question>) about an English book. Reply with only 4-8 English search keywords or short phrases likely to appear in the book, comma-separated.',
+    'The student asked a question (inside <question>) about a book that may be in English or Korean. Reply with only 4-8 search keywords or short phrases likely to appear in the book, comma-separated: English ones, plus Korean ones if the question is in Korean.',
   ask:
     'Answer the student\'s <question> in Korean using only the excerpts in <book>. Excerpts start with a tag like [p.12] or [#2 p.12]; cite the tags you used exactly as written, e.g. [p.12]. ' +
     'If the excerpts do not contain the answer, say "책의 관련 부분에서 답을 찾지 못했습니다" and suggest what to search for.',

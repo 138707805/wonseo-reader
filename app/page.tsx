@@ -25,17 +25,22 @@ export default function Library() {
       const update = (patch: Partial<Job>) => { Object.assign(job, patch); setJobs((js) => js.map((j) => (j.name === job.name ? { ...job } : j))); };
       setJobs((js) => [...js, { ...job }]);
       try {
-        if (!/\.pdf$/i.test(file.name) && file.type !== 'application/pdf') throw new Error('PDF 파일만 넣을 수 있습니다.');
-        const { openPdf, readPages } = await import('@/lib/pdf');
-        const pdf = await openPdf(await file.arrayBuffer());
-        update({ total: pdf.numPages });
-        const pages = await readPages(pdf, (done) => update({ done }));
         const id = crypto.randomUUID();
-        await put('files', id, file);
-        await put('books', id, {
-          id, title: file.name.replace(/\.pdf$/i, ''), fileName: file.name, addedAt: Date.now(), pageCount: pdf.numPages, pages,
-        } satisfies Book);
-        await pdf.destroy();
+        const title = file.name.replace(/\.(pdf|hwpx?)$/i, '');
+        if (/\.hwpx?$/i.test(file.name)) {
+          const { readHangul } = await import('@/lib/hwp');
+          const pages = await readHangul(await file.arrayBuffer());
+          await put('books', id, { id, title, fileName: file.name, addedAt: Date.now(), pageCount: pages.length, pages, kind: 'hwp' } satisfies Book);
+        } else {
+          if (!/\.pdf$/i.test(file.name) && file.type !== 'application/pdf') throw new Error('PDF나 한글(HWP·HWPX) 파일만 넣을 수 있습니다.');
+          const { openPdf, readPages } = await import('@/lib/pdf');
+          const pdf = await openPdf(await file.arrayBuffer());
+          update({ total: pdf.numPages });
+          const pages = await readPages(pdf, (done) => update({ done }));
+          await put('files', id, file);
+          await put('books', id, { id, title, fileName: file.name, addedAt: Date.now(), pageCount: pdf.numPages, pages, kind: 'pdf' } satisfies Book);
+          await pdf.destroy();
+        }
         setJobs((js) => js.filter((j) => j.name !== file.name));
         await reload();
       } catch (e) {
@@ -63,7 +68,7 @@ export default function Library() {
         <span style={{ marginLeft: 'auto' }}><EngineSelect /></span>
       </div>
       <p className="muted">
-        PDF 원서를 여러 권 넣어 두고 한국어 해석·요약·질문·찾기로 공부하세요. 책은 이 기기의 브라우저에만 저장되고,
+        PDF 원서와 한글(HWP·HWPX) 문서를 여러 권 넣어 두고 한국어 해석·요약·질문·찾기로 공부하세요. 책은 이 기기의 브라우저에만 저장되고,
         AI 기능을 쓸 때만 해당 부분의 글자가 AI로 보내집니다.
       </p>
 
@@ -73,10 +78,10 @@ export default function Library() {
         onDragLeave={() => setOver(false)}
         onDrop={(e) => { e.preventDefault(); setOver(false); addFiles(e.dataTransfer.files); }}
       >
-        <strong>＋ 원서 추가</strong> (PDF, 여러 권 한꺼번에 가능)
+        <strong>＋ 원서 추가</strong> (PDF·HWP·HWPX, 여러 권 한꺼번에 가능)
         <br />
         <span className="muted">눌러서 고르거나 여기로 끌어다 놓으세요</span>
-        <input type="file" accept="application/pdf,.pdf" multiple hidden onChange={(e) => { if (e.target.files) addFiles(e.target.files); e.target.value = ''; }} />
+        <input type="file" accept="application/pdf,.pdf,.hwp,.hwpx" multiple hidden onChange={(e) => { if (e.target.files) addFiles(e.target.files); e.target.value = ''; }} />
       </label>
 
       {jobs.map((j) => (
@@ -87,7 +92,7 @@ export default function Library() {
       ))}
 
       {books && books.length > 0 && (
-        <input type="search" placeholder="모든 책에서 찾기 (영어 단어·구절)" value={query} onChange={(e) => setQuery(e.target.value)} style={{ width: '100%' }} aria-label="모든 책에서 찾기" />
+        <input type="search" placeholder="모든 책에서 찾기 (단어·구절)" value={query} onChange={(e) => setQuery(e.target.value)} style={{ width: '100%' }} aria-label="모든 책에서 찾기" />
       )}
 
       {query.trim().length > 1 && (
@@ -117,7 +122,7 @@ export default function Library() {
               <article key={b.id} className="card book">
                 <h3><Link href={`/book/${b.id}?p=${last}`}>{b.title}</Link></h3>
                 <div className="row muted">
-                  <span>{b.pageCount}쪽</span>
+                  <span>{b.pageCount}쪽{b.kind === 'hwp' && ' · 한글'}</span>
                   {last > 1 && <span>· 이어 읽기 p.{last}</span>}
                 </div>
                 <div className="row" style={{ marginTop: 8 }}>

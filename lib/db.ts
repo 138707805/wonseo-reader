@@ -1,10 +1,11 @@
 // Books live only in this browser (IndexedDB): nothing is uploaded except the text sent for AI.
 
-export type Hidden = { text: string; reason: string; rect: number[] }; // rect at scale 1, top-left origin
+export type Hidden = { text: string; reason: string; rect: number[] }; // rect at scale 1, top-left origin; [] for 한글 files
 export type Page = { text: string; hidden: Hidden[] };
 export type Book = {
   id: string; title: string; fileName: string; addedAt: number;
   pageCount: number; pages: Page[];
+  kind?: 'pdf' | 'hwp'; // missing on books saved before 한글 support: PDF
 };
 
 type Store = 'books' | 'files' | 'cache';

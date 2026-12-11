@@ -162,6 +162,35 @@ try {
   await page.getByRole('button', { name: '[#2 p.1]' }).click();
   await page.getByText('Opportunity cost is the value').waitFor();
 
+  // 한글 files: HWP and HWPX with white / tiny text (tests/fixtures).
+  await page.getByRole('link', { name: '← 서재' }).click();
+  await page.getByText('Economics 101', { exact: true }).waitFor();
+  await page.locator('input[type=file]').setInputFiles(['tests/fixtures/hidden.hwp', 'tests/fixtures/hidden.hwpx']);
+  await page.getByRole('link', { name: 'hidden', exact: true }).first().waitFor({ timeout: 30000 });
+  assert.equal(await page.getByRole('link', { name: 'hidden', exact: true }).count(), 2);
+  assert.equal(await page.getByText('숨은 글자 2곳').count(), 2);
+  await page.getByLabel('모든 책에서 찾기').fill('육손이');
+  await page.locator('.hits a').first().click();
+  await page.locator('.original').getByText('육손이', { exact: false }).waitFor();
+  const hwpText = await page.locator('.original').innerText();
+  assert.ok(!hwpText.includes('칠득이') && !hwpText.includes('팔푼이'), 'hidden 한글 text kept out of the reading text');
+  assert.match(await page.locator('.hidden-list').innerText(), /칠득이[\s\S]*배경과 같은 색[\s\S]*팔푼이[\s\S]*작은/);
+  assert.equal(await page.getByRole('button', { name: '원본 쪽 보기' }).count(), 0, 'no page image for 한글 files');
+  await page.getByRole('tab', { name: '해석' }).click(); // opened from search, so the 찾기 tab was showing
+  assert.ok(await page.getByRole('button', { name: '한국어 쪽(해석 필요 없음)' }).isDisabled());
+  if (shots) await page.screenshot({ path: join(shots, '6-hwpx.png') });
+  // Korean question words reach the ranker: the excerpt sent to the AI is this page.
+  await page.getByRole('tab', { name: '질문' }).click();
+  await page.getByLabel('이 책', { exact: true }).check();
+  const asked = sent.length;
+  await page.getByLabel('질문').fill('육손이의 점수는?');
+  await page.getByRole('button', { name: '질문하기' }).click();
+  await page.locator('.card').getByText('광합성은').waitFor();
+  assert.match(sent.slice(asked).find((b) => b.task === 'ask').text, /육손이/);
+  await page.goBack();
+  await page.getByText('Economics 101', { exact: true }).waitFor();
+  await page.getByRole('link', { name: 'Economics 101' }).click();
+
   // Phone layout.
   const phone = page; // same context: books live in this browser profile's IndexedDB
   await phone.setViewportSize({ width: 390, height: 844 });

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { toParagraphs, inkContrast, hiddenReason, searchPages, rankPages, chunkPages, stripZeroWidth } from './text.ts';
+import { toParagraphs, inkContrast, hiddenReason, searchPages, rankPages, chunkPages, stripZeroWidth, isKorean, questionWords } from './text.ts';
 
 test('toParagraphs splits on big gaps and re-joins hyphens', () => {
   const out = toParagraphs([
@@ -43,4 +43,16 @@ test('chunkPages keeps page tags and respects size', () => {
   const chunks = chunkPages([{ n: 1, text: 'a'.repeat(50) }, { n: 2, text: 'b'.repeat(50) }], 80);
   assert.equal(chunks.length, 2);
   assert.ok(chunks[1].startsWith('[p.2]'));
+});
+
+test('isKorean and questionWords handle Korean documents', () => {
+  assert.equal(isKorean('광합성은 빛 에너지를 화학 에너지(chemical energy)로 바꾼다.'), true);
+  assert.equal(isKorean('Photosynthesis turns light into energy (광합성).'), false);
+  assert.deepEqual(questionWords('광합성이 뭐야? photosynthesis'), ['광합성이', '광합성', '뭐야', 'photosynthesis']);
+  // the bare noun lets the ranker find "광합성은" in a Korean page
+  assert.deepEqual(rankPages(['세포 분열', '광합성은 빛을 쓴다'], questionWords('광합성이 뭐야?'), 1), [1]);
+});
+
+test('rankPages finds a match in a one-page book', () => {
+  assert.deepEqual(rankPages(['육손이 66 66 66'], ['육손이'], 3), [0]);
 });

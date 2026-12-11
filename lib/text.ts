@@ -64,6 +64,17 @@ export function hiddenReason(
   return null;
 }
 
+/** Mostly Korean (more Hangul syllables than Latin letters): no need to translate. */
+export function isKorean(s: string): boolean {
+  return (s.match(/[가-힣]/g)?.length ?? 0) > (s.match(/[A-Za-z]/g)?.length ?? 0);
+}
+
+/** Search words from a question: English words, and Korean words with a trailing particle also tried without it. */
+export function questionWords(q: string): string[] {
+  const words = q.match(/[A-Za-z][A-Za-z-]{2,}|[가-힣]{2,}/g) ?? [];
+  return words.flatMap((w) => (/^[가-힣]{3,}$/.test(w) ? [w, w.slice(0, -1)] : [w]));
+}
+
 export type Hit = { page: number; snippet: string };
 
 /** Case-insensitive substring search; page numbers are 1-based. */
@@ -88,7 +99,8 @@ export function rankPages(pages: string[], keywords: string[], top = 4): number[
   const kws = keywords.map((k) => k.trim().toLowerCase()).filter((k) => k.length > 1);
   const lower = pages.map((p) => p.toLowerCase());
   const count = (s: string, k: string) => s.split(k).length - 1;
-  const idf = kws.map((k) => Math.log((pages.length + 1) / (1 + lower.filter((p) => p.includes(k)).length)));
+  // BM25-style idf stays above 0, so a word on every page (or a one-page book) still counts.
+  const idf = kws.map((k) => { const df = lower.filter((p) => p.includes(k)).length; return Math.log(1 + (pages.length - df + 0.5) / (df + 0.5)); });
   return lower
     .map((p, i) => ({ i, score: kws.reduce((sum, k, j) => sum + Math.log(1 + count(p, k)) * idf[j], 0) }))
     .filter((r) => r.score > 0)

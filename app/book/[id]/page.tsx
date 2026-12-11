@@ -4,7 +4,7 @@ import { useParams, useRouter } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { all, get, put, type Book } from '@/lib/db';
 import { ai } from '@/lib/ai';
-import { chunkPages, rankPages, searchPages } from '@/lib/text';
+import { chunkPages, isKorean, questionWords, rankPages, searchPages } from '@/lib/text';
 import type { Pdf } from '@/lib/pdf';
 import { Rich } from '@/components/Rich';
 import { EngineSelect } from '@/components/EngineSelect';
@@ -66,7 +66,7 @@ export default function Reader() {
       setPage(p); setJump(String(p)); setQuery(q); if (q) setTab('find');
       setSum({ from: p, to: Math.min(b.pageCount, p + 9), text: '' });
       setAuto(localStorage.getItem('autoTranslate') === '1');
-      const file = await get<Blob>('files', id);
+      const file = b.kind === 'hwp' ? undefined : await get<Blob>('files', id);
       if (file) {
         const { openPdf } = await import('@/lib/pdf');
         doc = await openPdf(await file.arrayBuffer());
@@ -84,7 +84,7 @@ export default function Reader() {
     setTr(null); setErr(''); setSel('');
     get<string>('cache', `${id}:tr:${page}`).then((t) => {
       if (t) setTr(t);
-      else if (auto && book.pages[page - 1].text) translate();
+      else if (auto && book.pages[page - 1].text && !isKorean(book.pages[page - 1].text)) translate();
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [book, page]);
@@ -124,6 +124,8 @@ export default function Reader() {
 
   const cur = book.pages[page - 1];
   const paras = cur.text ? cur.text.split('\n\n') : [];
+  const korean = isKorean(cur.text);
+  const hwp = book.kind === 'hwp';
   const onWait = (s: number) => setBusy(`AI 무료 한도 대기 중… ${s}초`);
 
   async function run(label: string, fn: () => Promise<void>) {
@@ -169,10 +171,10 @@ export default function Reader() {
       const books = [book!, ...others];
       setAskBooks(books);
       const kws = (await ai('keywords', { question: q }, onWait)).split(/[,\n]/);
-      kws.push(...(q.match(/[A-Za-z][A-Za-z-]{2,}/g) ?? []));
+      kws.push(...questionWords(q));
       const flat = books.flatMap((b, k) => b.pages.map((p, i) => ({ tag: ask.scope === 'all' ? `#${k + 1} p.${i + 1}` : `p.${i + 1}`, text: p.text })));
       const top = rankPages(flat.map((f) => f.text), kws, 5);
-      if (!top.length) throw new Error('관련 부분을 찾지 못했습니다. 영어 단어로 다시 물어보세요.');
+      if (!top.length) throw new Error('관련 부분을 찾지 못했습니다. 책에 나오는 낱말로 다시 물어보세요.');
       setBusy('답을 쓰는 중…');
       const text = await ai('ask', { question: q, text: top.map((i) => `[${flat[i].tag}]\n${flat[i].text.slice(0, 3500)}`).join('\n\n') }, onWait);
       setAsk((s) => ({ ...s, text }));
@@ -218,14 +220,18 @@ export default function Reader() {
 
       <div className="reader" data-pane={pane}>
         <section className="pane left">
-          <div className="tabs">
-            <button aria-selected={view === 'text'} onClick={() => setView('text')}>글자로 보기</button>
-            <button aria-selected={view === 'image'} onClick={() => setView('image')}>원본 쪽 보기</button>
-          </div>
-          {view === 'text' ? (
-            <div ref={textRef} className="original" lang="en">
+          {hwp ? (
+            <p className="muted">한글 문서는 글자로만 보여 줍니다. 쪽 나눔은 한글에 마지막으로 저장된 배치를 따르므로 한글 화면과 조금 다를 수 있습니다.</p>
+          ) : (
+            <div className="tabs">
+              <button aria-selected={view === 'text'} onClick={() => setView('text')}>글자로 보기</button>
+              <button aria-selected={view === 'image'} onClick={() => setView('image')}>원본 쪽 보기</button>
+            </div>
+          )}
+          {view === 'text' || hwp ? (
+            <div ref={textRef} className="original" lang={korean ? 'ko' : 'en'}>
               {paras.length ? paras.map((p, i) => <p key={i}><Highlight text={p} q={tab === 'find' ? query : ''} /></p>) : (
-                <p className="muted" lang="ko">이 쪽에서 글자를 찾지 못했습니다(그림이나 스캔본일 수 있음). &lsquo;원본 쪽 보기&rsquo;로 확인하세요.</p>
+                <p className="muted" lang="ko">{hwp ? '이 쪽에는 글자가 없습니다(그림·도형만 있을 수 있음).' : <>이 쪽에서 글자를 찾지 못했습니다(그림이나 스캔본일 수 있음). &lsquo;원본 쪽 보기&rsquo;로 확인하세요.</>}</p>
               )}
               <p className="muted" lang="ko">원문의 단어나 문장을 드래그해서 고르면 &lsquo;선택한 부분 해석&rsquo; 버튼이 나옵니다.</p>
             </div>
@@ -259,10 +265,10 @@ export default function Reader() {
           {tab === 'tr' && (
             <div className="stack">
               <div className="row">
-                <button className="primary" onClick={translate} disabled={!!busy || !cur.text}>{tr ? '다시 해석' : `${page}쪽 해석하기`}</button>
+                <button className="primary" onClick={translate} disabled={!!busy || !cur.text || korean}>{korean ? '한국어 쪽(해석 필요 없음)' : tr ? '다시 해석' : `${page}쪽 해석하기`}</button>
                 <label className="row muted"><input type="checkbox" checked={auto} onChange={(e) => { setAuto(e.target.checked); localStorage.setItem('autoTranslate', e.target.checked ? '1' : '0'); }} /> 쪽을 넘기면 자동 해석</label>
               </div>
-              {tr ? <div className="translation">{tr.split(/\n{2,}/).map((p, i) => <p key={i}>{p}</p>)}</div> : !busy && <p className="muted">아직 해석하지 않은 쪽입니다. 한 번 해석한 쪽은 저장되어 다시 열 때 바로 보입니다.</p>}
+              {tr ? <div className="translation">{tr.split(/\n{2,}/).map((p, i) => <p key={i}>{p}</p>)}</div> : !busy && !korean && <p className="muted">아직 해석하지 않은 쪽입니다. 한 번 해석한 쪽은 저장되어 다시 열 때 바로 보입니다.</p>}
             </div>
           )}
 
@@ -301,7 +307,7 @@ export default function Reader() {
 
           {tab === 'find' && (
             <div className="stack">
-              <input type="search" style={{ width: '100%' }} placeholder="이 책에서 찾기 (영어 단어·구절)" value={query} onChange={(e) => setQuery(e.target.value)} aria-label="이 책에서 찾기" autoFocus />
+              <input type="search" style={{ width: '100%' }} placeholder="이 책에서 찾기 (단어·구절)" value={query} onChange={(e) => setQuery(e.target.value)} aria-label="이 책에서 찾기" autoFocus />
               {query.trim().length > 1 && <p className="muted">{hits.length}{hits.length === 200 ? '+' : ''}곳</p>}
               <ul className="hits">
                 {hits.map((h, i) => (
@@ -314,13 +320,13 @@ export default function Reader() {
           {tab === 'hidden' && (
             <div className="stack">
               <p className="muted">
-                흰 글씨, 아주 작은 글씨, 가려진 글씨, 페이지 밖 글씨처럼 사람 눈에는 안 보이지만 프로그램은 읽는 글자입니다.
+                흰 글씨, 아주 작은 글씨, 가려진 글씨, 페이지 밖 글씨, 한글 문서의 &lsquo;숨은 설명&rsquo;처럼 사람 눈에는 안 보이지만 프로그램은 읽는 글자입니다.
                 AI에게 몰래 지시를 넣는 데 쓰일 수 있어 AI에는 보내지 않습니다. 과제 파일이라면 교수님이 AI 사용 확인용으로 넣었을 수 있으니 수업 규칙을 따르세요.
               </p>
               {allHidden.length === 0 ? <p>이 책에서는 숨은 글자를 찾지 못했습니다.</p> : (
                 <ul className="hits">
                   {allHidden.map((h, i) => (
-                    <li key={i}><button className="link" onClick={() => { go(h.page); setView('image'); setPane('left'); }}>p.{h.page}</button> &ldquo;{h.text}&rdquo; <span className="muted">— {h.reason}</span></li>
+                    <li key={i}><button className="link" onClick={() => { go(h.page); setView(hwp ? 'text' : 'image'); setPane('left'); }}>p.{h.page}</button> &ldquo;{h.text}&rdquo; <span className="muted">— {h.reason}</span></li>
                   ))}
                 </ul>
               )}
