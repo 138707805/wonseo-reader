@@ -253,6 +253,8 @@ try {
   await page.goto(linkBack('tok-user'));
   await page.getByText('이 계정(user@example.com)은 아직 관리자로 지정되지 않았습니다.').waitFor();
   await page.getByText('u-user').waitFor();
+  await page.getByRole('button', { name: '다시 확인' }).click(); // still not an admin: the same notice stays
+  await page.getByText('아직 관리자로 지정되지 않았습니다').waitFor();
   await page.getByRole('button', { name: '로그아웃' }).click();
   await page.getByLabel('관리자 이메일').waitFor();
   await page.goto('about:blank');

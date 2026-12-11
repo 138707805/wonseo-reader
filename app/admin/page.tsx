@@ -76,7 +76,9 @@ export default function AdminPage() {
             <input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="email" />
           </label>
           <button className="primary" disabled={busy}>로그인 링크 받기</button>
-          <p className="muted">메일로 온 링크를 누르면 이 페이지로 돌아와 로그인됩니다. 비밀번호는 없습니다.</p>
+          <p className="muted">메일로 온 링크를 누르면 이 페이지로 돌아와 로그인됩니다. 비밀번호는 없습니다.
+            로그인은 <b>링크가 열린 브라우저</b>에만 저장됩니다(예: Gmail 앱 안의 화면). 다른 브라우저에서 쓰려면 그 브라우저에서 링크를 다시 받으세요.
+            메일은 한 시간에 2통까지 보낼 수 있습니다.</p>
         </form>
       )}
 
@@ -90,7 +92,8 @@ export default function AdminPage() {
       {phase === 'denied' && (
         <section className="card stack">
           <p>이 계정({denied.email})은 아직 관리자로 지정되지 않았습니다.</p>
-          <p className="muted">계정 ID: <code>{denied.userId}</code> — 운영자가 이 계정을 관리자로 지정하면 다시 들어와 주세요.</p>
+          <p className="muted">계정 ID: <code>{denied.userId}</code> — 운영자가 이 계정을 관리자로 지정한 뒤 아래 &quot;다시 확인&quot;을 누르세요.</p>
+          <button className="primary" disabled={busy} onClick={() => run(() => request('get'))}>다시 확인</button>
           <button onClick={() => run(async () => { await logout(); setPhase('login'); })}>로그아웃</button>
         </section>
       )}
