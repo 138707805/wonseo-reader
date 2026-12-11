@@ -257,8 +257,11 @@ async function orgCost(key: string, from: Date, to: Date): Promise<{ usd: number
         headers: { 'x-api-key': key, 'anthropic-version': '2026-10-21', 'anthropic-beta': 'analytics-usage-cost-2026-08-24', 'user-agent': 'wonseo-reader/1.0' },
         signal: AbortSignal.timeout(10_000),
       });
-      if (r.status === 401 || r.status === 403) throw new Error('Admin 키가 맞지 않거나 권한이 없습니다.');
-      if (!r.ok) throw new Error(`Anthropic 비용 조회 실패 (${r.status})`);
+      if (!r.ok) {
+        const why = String((await r.json().catch(() => null))?.error?.message ?? '').slice(0, 200); // Anthropic's reason, no key in it
+        const hint = r.status === 401 ? 'Admin 키가 맞지 않습니다' : r.status === 403 ? 'Admin 키에 권한이 없습니다' : 'Anthropic 비용 조회 실패';
+        throw new Error(`${hint} (${r.status})${why ? `: ${why}` : ''}`);
+      }
       const d = await r.json();
       for (const row of d.data ?? []) usd += Number(row.cost?.amount ?? 0) / 100; // amounts are cents
       refreshedAt = d.data_refreshed_at ?? refreshedAt;
