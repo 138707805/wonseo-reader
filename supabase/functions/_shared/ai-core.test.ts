@@ -1,6 +1,6 @@
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { handle, DEFAULTS as LIMITS, type Row, type Store, type Engine, type Settings } from './ai-core.ts';
+import { handle, DEFAULTS as LIMITS, type Row, type Store, type Engine, type Settings, type Credit } from './ai-core.ts';
 
 const realFetch = globalThis.fetch;
 let sent: { url: string; body: any; headers: Headers }[] = [];
@@ -8,6 +8,8 @@ let rows: Row[] = [];
 let env: Record<string, string> = {};
 let saved: unknown = {};
 let admins = new Set<string>();
+let links = new Map<string, string>(); // user id -> link hash
+let credit: Credit | null = null;
 const tokens: Record<string, string> = { 'tok-admin': 'u-admin', 'tok-user': 'u-user' };
 const NOW = new Date('2026-12-11T09:00:00Z');
 
@@ -23,6 +25,10 @@ const store: Store = {
   async settings() { return saved; },
   async saveSettings(s: Settings) { saved = s; },
   async isAdmin(id) { return admins.has(id); },
+  async linkOwner(hash) { return [...links].find(([, h]) => h === hash)?.[0] ?? null; },
+  async setLink(id, hash) { if (hash) links.set(id, hash); else links.delete(id); },
+  async credit() { return credit; },
+  async saveCredit(c) { credit = c; },
 };
 const deps = () => ({
   env: (k: string) => env[k], store, now: () => NOW,
@@ -30,7 +36,7 @@ const deps = () => ({
 });
 
 beforeEach(() => {
-  rows = []; sent = []; env = {}; saved = {}; admins = new Set();
+  rows = []; sent = []; env = {}; saved = {}; admins = new Set(); links = new Map(); credit = null;
   globalThis.fetch = realFetch;
 });
 
@@ -238,4 +244,59 @@ test('admin API: login required, only admins, bounded saves, usage overview', as
   assert.equal(ok.settings.claudeUsdPerIpMonth, 3.33);
   assert.equal(ok.settings.translateModel, 'claude-sonnet-5-5');
   assert.equal((await (await handle(req(null), deps())).json()).limits.claudeUsdAllMonth, 20);
+});
+
+test('permanent admin link: works without login, a new link turns the old one off, unlink turns it off', async () => {
+  admins.add('u-admin');
+  const made = await (await handle(adminReq({ action: 'link' }, 'tok-admin'), deps())).json();
+  assert.match(made.link, /^wa_[A-Za-z0-9_-]{43}$/);
+  assert.ok(![...links.values()].includes(made.link), 'only a hash is stored');
+  const byLink = (key: string, action = 'get') =>
+    handle(new Request('http://x', { method: 'POST', headers: { authorization: `AdminKey ${key}` }, body: JSON.stringify({ task: 'admin', action }) }), deps());
+  assert.equal((await byLink(made.link)).status, 200);
+  assert.equal((await byLink('wa_guess')).status, 401);
+  const second = await (await (await byLink(made.link, 'link')).json());
+  assert.notEqual(second.link, made.link);
+  assert.equal((await byLink(made.link)).status, 401, 'the old link stopped working');
+  assert.equal((await byLink(second.link, 'unlink')).status, 200);
+  assert.equal((await byLink(second.link)).status, 401);
+});
+
+test('platform cost: org spend this month and since the entered balance, summed over pages; no key = not configured', async () => {
+  admins.add('u-admin');
+  let got = await (await handle(adminReq({ action: 'get' }, 'tok-admin'), deps())).json();
+  assert.deepEqual(got.platform, { configured: false });
+
+  env = { ANTHROPIC_ADMIN_KEY: 'sk-ant-admin-test' };
+  const calls: URL[] = [];
+  globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+    const u = new URL(String(url));
+    calls.push(u);
+    assert.equal(new Headers(init?.headers).get('x-api-key'), 'sk-ant-admin-test');
+    assert.equal(new Headers(init?.headers).get('anthropic-beta'), 'analytics-usage-cost-2026-08-24');
+    const second = u.searchParams.get('page') === 'p2';
+    return new Response(JSON.stringify({
+      data: [{ cost: { amount: second ? '250.000000' : '1000.000000', currency: 'USD' } }], // cents
+      has_more: !second, next_page: second ? null : 'p2', data_refreshed_at: '2026-12-11T05:00:00Z',
+    }), { headers: { 'content-type': 'application/json' } });
+  }) as typeof fetch;
+
+  assert.equal((await handle(adminReq({ action: 'credit', usd: -1 }, 'tok-admin'), deps())).status, 400);
+  got = await (await handle(adminReq({ action: 'credit', usd: 40 }, 'tok-admin'), deps())).json();
+  assert.deepEqual(got.credit, { usd: 40, at: NOW.toISOString() });
+  // The balance was entered this hour, so the "since" range rounds to an empty hour: nothing spent yet.
+  assert.equal(got.platform.monthUsd, 12.5);
+  assert.equal(got.platform.remainingUsd, 40);
+  assert.equal(calls[0].searchParams.get('starting_at'), '2026-12-01T00:00:00Z');
+  assert.equal(calls[0].searchParams.get('ending_at'), '2026-12-11T09:00:00Z');
+
+  credit = { usd: 40, at: '2026-12-10T09:30:00Z' };
+  got = await (await handle(adminReq({ action: 'get' }, 'tok-admin'), deps())).json();
+  assert.equal(got.platform.spentSinceCredit, 12.5);
+  assert.equal(got.platform.remainingUsd, 27.5);
+  assert.equal(got.platform.refreshedAt, '2026-12-11T05:00:00Z');
+
+  globalThis.fetch = (async () => new Response('{}', { status: 401 })) as typeof fetch;
+  got = await (await handle(adminReq({ action: 'get' }, 'tok-admin'), deps())).json();
+  assert.match(got.platform.error, /Admin 키/);
 });

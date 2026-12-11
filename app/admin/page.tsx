@@ -2,7 +2,7 @@
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { AI_URL } from '@/lib/ai';
-import { getToken, logout, sendLink, takeLinkSession } from '@/lib/auth';
+import { adminAuth, logout, sendLink, takeLinkSession } from '@/lib/auth';
 import { fmtUsd, translateEstimate } from '@/lib/text';
 
 type Settings = { claudeUsdPerIpMonth: number; claudeUsdAllMonth: number; groqPerIpDay: number; groqPerIpMonth: number; translateModel: string };
@@ -13,6 +13,9 @@ type Admin = {
   defaults: Settings;
   bounds: Record<NumKey, number>;
   models: Record<string, { label: string; input: number; output: number }>;
+  link?: string;
+  credit: { usd: number; at: string } | null;
+  platform: { configured: boolean; error?: string; monthUsd?: number; refreshedAt?: string | null; spentSinceCredit?: number; remainingUsd?: number };
   usage: {
     month: string; claudeUsd: number; claudeRequests: number; groqRequests: number; groqToday: number; ips: number;
     top: { who: string; claudeUsd: number; claudeRequests: number; groqRequests: number }[];
@@ -35,21 +38,27 @@ export default function AdminPage() {
   const [data, setData] = useState<Admin | null>(null);
   const [form, setForm] = useState<Settings | null>(null);
   const [busy, setBusy] = useState(false);
+  const [link, setLink] = useState('');
+  const [creditInput, setCreditInput] = useState('');
 
-  async function request(action: 'get' | 'save', settings?: Settings) {
-    const token = await getToken();
-    if (!token) { setPhase('login'); return; }
+  async function request(action: 'get' | 'save' | 'link' | 'unlink' | 'credit', extra: object = {}) {
+    const auth = await adminAuth();
+    if (!auth) { setPhase('login'); return; }
     const res = await fetch(AI_URL, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-      body: JSON.stringify({ task: 'admin', action, settings }),
+      headers: { 'Content-Type': 'application/json', Authorization: auth },
+      body: JSON.stringify({ task: 'admin', action, ...extra }),
     });
     const d = await res.json().catch(() => ({ error: `서버 오류 (${res.status})` }));
     if (res.status === 401) { await logout(); setMsg(d.error); setPhase('login'); return; }
     if (res.status === 403) { setDenied({ email: d.email ?? '', userId: d.userId ?? '' }); setPhase('denied'); return; }
     if (!res.ok) { setMsg(d.error); return; }
-    setData(d); setForm(d.settings); setPhase('ready');
+    setData(d); setPhase('ready');
+    if (action === 'get' || action === 'save') setForm(d.settings);
     if (action === 'save') setMsg('저장했습니다. 다음 AI 요청부터 적용됩니다.');
+    if (action === 'link') setLink(`${location.origin}/admin#key=${d.link}`);
+    if (action === 'unlink') { setLink(''); setMsg('저장했습니다. 관리자 링크를 껐습니다.'); }
+    if (action === 'credit') setMsg('저장했습니다. 입력한 잔액에서 이후 사용액을 빼서 보여 줍니다.');
   }
 
   useEffect(() => {
@@ -121,7 +130,47 @@ export default function AdminPage() {
               <p className="muted">IP는 암호화된 값만 저장되어 누구인지는 알 수 없습니다. 많이 쓰는 순서로 20곳까지 보입니다.</p>
             </section>
 
-            <form className="card stack" aria-label="설정" onSubmit={(e) => { e.preventDefault(); run(() => request('save', form)); }}>
+            <section className="card stack" aria-label="Claude API 잔액">
+              <h2 style={{ margin: 0 }}>Claude API 잔액</h2>
+              {!data.platform.configured ? (
+                <>
+                  <p>Claude 플랫폼과 아직 연결되지 않았습니다. 연결하면 이번 달 API 비용(이 앱과 같은 키를 쓰는 다른 앱 포함)과 남은 잔액을 계산합니다.</p>
+                  <ol className="muted">
+                    <li><a href="https://platform.claude.com/settings/admin-keys" target="_blank" rel="noreferrer">Claude Console의 Admin keys</a>에서 키를 만듭니다(조직 관리자만 가능, 개인 계정이면 먼저 조직 설정 필요).</li>
+                    <li><a href="https://supabase.com/dashboard/project/scsbabdqfvwhdocibuup/functions/secrets" target="_blank" rel="noreferrer">Supabase의 Edge Function Secrets</a>에 이름 <code>ANTHROPIC_ADMIN_KEY</code>로 그 키를 넣습니다. 키는 채팅에 붙여 넣지 마세요.</li>
+                    <li>이 페이지를 새로고침합니다.</li>
+                  </ol>
+                </>
+              ) : data.platform.error ? (
+                <p className="error">{data.platform.error}</p>
+              ) : (() => {
+                const p = data.platform;
+                const left = p.remainingUsd;
+                return (
+                  <>
+                    <p>이번 달 Claude API 비용(조직 전체): <b>${(p.monthUsd ?? 0).toFixed(2)}</b>
+                      {p.refreshedAt && <span className="muted"> · {new Date(p.refreshedAt).toLocaleString('ko-KR')}까지 반영(보통 4시간쯤 늦음)</span>}</p>
+                    {left !== undefined && data.credit ? (
+                      <p>추정 잔액: <b>${left.toFixed(2)}</b>
+                        <span className="muted"> = 입력한 잔액 ${data.credit.usd.toFixed(2)}({new Date(data.credit.at).toLocaleString('ko-KR')}) − 그 뒤 사용 ${(p.spentSinceCredit ?? 0).toFixed(2)}</span>
+                        <br />남은 잔액으로 지금 모델 해석 약 <b>{Math.max(0, Math.floor(left / perPage)).toLocaleString('ko-KR')}쪽</b>(한 쪽 3,500자 기준)</p>
+                    ) : (
+                      <p className="muted">잔액은 API로 알 수 없어, Console 결제 화면(Billing)의 남은 크레딧을 한 번 입력하면 그 뒤 사용액을 빼서 계속 계산합니다.</p>
+                    )}
+                  </>
+                );
+              })()}
+              {data.platform.configured && (
+                <form className="row" onSubmit={(e) => { e.preventDefault(); run(() => request('credit', { usd: Number(creditInput) })); }}>
+                  <label className="field" style={{ flex: 1 }}>Console의 남은 크레딧($)
+                    <input type="number" min={0} max={100000} step={0.01} required value={creditInput} onChange={(e) => setCreditInput(e.target.value)} />
+                  </label>
+                  <button disabled={busy} style={{ alignSelf: 'end' }}>잔액 저장</button>
+                </form>
+              )}
+            </section>
+
+            <form className="card stack" aria-label="설정" onSubmit={(e) => { e.preventDefault(); run(() => request('save', { settings: form })); }}>
               <h2 style={{ margin: 0 }}>설정</h2>
               <label className="field">해석에 쓸 Claude 모델
                 <select value={form.translateModel} onChange={(e) => setForm({ ...form, translateModel: e.target.value })}>
@@ -146,6 +195,25 @@ export default function AdminPage() {
                 <button type="button" onClick={() => run(async () => { await logout(); setData(null); setPhase('login'); })}>로그아웃</button>
               </div>
             </form>
+
+            <section className="card stack" aria-label="관리자 링크">
+              <h2 style={{ margin: 0 }}>계속 쓰는 관리자 링크</h2>
+              <p className="muted">이 링크를 북마크하거나 나에게 보내 두면 메일 없이 언제든 바로 들어옵니다. 링크를 아는 사람은 누구나 관리자가 되니 남에게 보내지 마세요.
+                새 링크를 만들면 이전 링크는 바로 꺼집니다.</p>
+              {link && (
+                <div className="stack">
+                  <input readOnly value={link} aria-label="새 관리자 링크" onFocus={(e) => e.target.select()} style={{ width: '100%' }} />
+                  <div className="row">
+                    <button type="button" onClick={() => navigator.clipboard.writeText(link).then(() => setMsg('저장했습니다. 링크를 복사했습니다.'))}>복사</button>
+                    <span className="muted">이 화면을 떠나면 다시 볼 수 없습니다(필요하면 새로 만드세요).</span>
+                  </div>
+                </div>
+              )}
+              <div className="row">
+                <button type="button" className="primary" disabled={busy} onClick={() => run(() => request('link'))}>{link ? '다시 만들기' : '링크 만들기'}</button>
+                <button type="button" className="link" disabled={busy} onClick={() => run(() => request('unlink'))}>링크 끄기</button>
+              </div>
+            </section>
           </>
         );
       })()}

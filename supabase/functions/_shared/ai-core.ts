@@ -14,7 +14,14 @@ export interface Store {
   settings(): Promise<unknown>;
   saveSettings(s: Settings, by: string): Promise<void>;
   isAdmin(userId: string): Promise<boolean>;
+  /** The admin who owns a permanent admin link (looked up by the link secret's SHA-256), or null. */
+  linkOwner(hash: string): Promise<string | null>;
+  setLink(userId: string, hash: string | null): Promise<void>;
+  credit(): Promise<Credit | null>;
+  saveCredit(c: Credit | null): Promise<void>;
 }
+/** Claude credit balance an admin read off the Console billing page, and when. */
+export type Credit = { usd: number; at: string };
 /** user(): the Supabase Auth user behind an access token, or null. */
 export type Deps = { env: (k: string) => string | undefined; store: Store; user: (token: string) => Promise<{ id: string; email?: string } | null>; now?: () => Date };
 
@@ -229,18 +236,88 @@ async function claude(deps: Deps, model: Model, system: string, user: string): P
   }
 }
 
-/** Admin API: POST {task:'admin', action:'get'|'save', settings?} with the admin's Supabase access token. */
+const sha256 = async (t: string) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(t)))].map((b) => b.toString(16).padStart(2, '0')).join('');
+const newLinkKey = () => 'wa_' + btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const isoHour = (d: Date) => new Date(Math.floor(d.getTime() / 3_600_000) * 3_600_000).toISOString().replace(/\.\d{3}Z$/, 'Z');
+
+/**
+ * Organization-wide Claude API cost (USD) from the Usage and Cost Analytics API (Admin API key). Ends round down to the hour,
+ * so spend in the hour a balance was entered counts as spent after it (the estimate errs low). Data lands 4-24 hours late.
+ */
+async function orgCost(key: string, from: Date, to: Date): Promise<{ usd: number; refreshedAt: string | null }> {
+  const floor = new Date(Math.max(from.getTime(), Date.parse('2026-01-01T00:00:00Z'), to.getTime() - 364 * 864e5));
+  let usd = 0, refreshedAt: string | null = null;
+  for (let a = Date.parse(isoHour(floor)), end = Date.parse(isoHour(to)); a < end;) {
+    const b = Math.min(end, a + 31 * 864e5); // at most 31 days per request
+    let page: string | undefined;
+    do {
+      const q = new URLSearchParams({ starting_at: isoHour(new Date(a)), ending_at: isoHour(new Date(b)), limit: '1000' });
+      if (page) q.set('page', page);
+      const r = await fetch(`https://api.anthropic.com/v1/organizations/analytics/cost?${q}`, {
+        headers: { 'x-api-key': key, 'anthropic-version': '2026-10-21', 'anthropic-beta': 'analytics-usage-cost-2026-08-24', 'user-agent': 'wonseo-reader/1.0' },
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (r.status === 401 || r.status === 403) throw new Error('Admin 키가 맞지 않거나 권한이 없습니다.');
+      if (!r.ok) throw new Error(`Anthropic 비용 조회 실패 (${r.status})`);
+      const d = await r.json();
+      for (const row of d.data ?? []) usd += Number(row.cost?.amount ?? 0) / 100; // amounts are cents
+      refreshedAt = d.data_refreshed_at ?? refreshedAt;
+      page = d.has_more ? d.next_page : undefined;
+    } while (page);
+    a = b;
+  }
+  return { usd, refreshedAt };
+}
+
+async function platform(deps: Deps, now: Date, month: string, credit: Credit | null) {
+  const key = deps.env('ANTHROPIC_ADMIN_KEY');
+  if (!key) return { configured: false };
+  try {
+    const [m, c] = await Promise.all([
+      orgCost(key, new Date(`${month}-01T00:00:00Z`), now),
+      credit ? orgCost(key, new Date(credit.at), now) : null,
+    ]);
+    return { configured: true, monthUsd: m.usd, refreshedAt: m.refreshedAt, ...(c && credit ? { spentSinceCredit: c.usd, remainingUsd: credit.usd - c.usd } : {}) };
+  } catch (e) {
+    return { configured: true, error: e instanceof Error ? e.message : String(e) };
+  }
+}
+
+/**
+ * Admin API: POST {task:'admin', action, ...} with "Authorization: Bearer <Supabase access token>" or "AdminKey <permanent link secret>".
+ * Actions: get, save {settings}, link (new permanent link; the old one stops working), unlink, credit {usd | null}.
+ */
 async function admin(req: Request, body: Record<string, unknown>, deps: Deps, month: string, day: string): Promise<Response> {
-  const token = req.headers.get('authorization')?.match(/^Bearer\s+(\S+)$/)?.[1];
-  if (!token) return fail('로그인이 필요합니다.', 401);
-  const user = await deps.user(token).catch(() => null);
-  if (!user) return fail('로그인이 만료되었습니다. 다시 로그인해 주세요.', 401);
+  const auth = req.headers.get('authorization') ?? '';
+  const linkKey = auth.match(/^AdminKey\s+(\S+)$/)?.[1];
+  const token = auth.match(/^Bearer\s+(\S+)$/)?.[1];
+  let user: { id: string; email?: string } | null = null;
+  if (linkKey) {
+    const id = await deps.store.linkOwner(await sha256(linkKey)).catch(() => null);
+    if (!id) return fail('이 관리자 링크는 꺼졌거나 새 링크로 바뀌었습니다.', 401);
+    user = { id };
+  } else if (token) {
+    user = await deps.user(token).catch(() => null);
+    if (!user) return fail('로그인이 만료되었습니다. 다시 로그인해 주세요.', 401);
+  } else return fail('로그인이 필요합니다.', 401);
   if (!(await deps.store.isAdmin(user.id).catch(() => false))) return json({ error: '관리자 권한이 없는 계정입니다.', userId: user.id, email: user.email ?? '' }, 403);
-  if (body.action === 'save') {
+  const now = (deps.now ?? (() => new Date()))();
+  let link: string | undefined;
+  if (body.action === 'link') {
+    link = newLinkKey();
+    await deps.store.setLink(user.id, await sha256(link));
+  } else if (body.action === 'unlink') {
+    await deps.store.setLink(user.id, null);
+  } else if (body.action === 'credit') {
+    const usd = body.usd;
+    if (usd !== null && (typeof usd !== 'number' || !Number.isFinite(usd) || usd < 0 || usd > 100_000)) return fail('잔액은 0에서 100000 사이의 숫자여야 합니다.', 400);
+    await deps.store.saveCredit(usd === null ? null : { usd: Math.round(usd * 100) / 100, at: now.toISOString() });
+  } else if (body.action === 'save') {
     const c = cleanSettings(body.settings);
     if ('error' in c) return fail(c.error, 400);
     await deps.store.saveSettings(c.ok, user.id);
   } else if (body.action !== 'get') return fail('알 수 없는 요청입니다.', 400);
+  const credit = await deps.store.credit().catch(() => null);
 
   const rows = await deps.store.all([month, day]).catch(() => [] as Row[]);
   const total = (period: string, engine: Engine) => rows.find((r) => r.period === period && r.who === '*' && r.engine === engine);
@@ -254,6 +331,9 @@ async function admin(req: Request, body: Record<string, unknown>, deps: Deps, mo
   const top = [...ips.values()].sort((a, b) => b.claudeUsd - a.claudeUsd || b.groqRequests - a.groqRequests).slice(0, 20);
   return json({
     email: user.email ?? '',
+    ...(link ? { link } : {}),
+    credit,
+    platform: await platform(deps, now, month, credit),
     settings: await loadSettings(deps),
     defaults: DEFAULTS,
     bounds: BOUNDS,

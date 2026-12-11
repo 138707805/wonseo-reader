@@ -47,6 +47,26 @@ const store: Store = {
     if (!r.ok) throw new Error(`admins read ${r.status}`);
     return (await r.json()).length > 0;
   },
+  async linkOwner(hash) {
+    if (!/^[0-9a-f]{64}$/.test(hash)) return null;
+    const r = await fetch(`${BASE}/rest/v1/wonseo_admins?link_hash=eq.${hash}&select=user_id`, { headers: headers() });
+    if (!r.ok) throw new Error(`link read ${r.status}`);
+    return (await r.json())[0]?.user_id ?? null;
+  },
+  async setLink(userId, hash) {
+    if (!/^[0-9a-f-]{36}$/i.test(userId)) throw new Error('bad user id');
+    const r = await fetch(`${BASE}/rest/v1/wonseo_admins?user_id=eq.${userId}`, { method: 'PATCH', headers: headers(), body: JSON.stringify({ link_hash: hash }) });
+    if (!r.ok) throw new Error(`link save ${r.status}`);
+  },
+  async credit() {
+    const r = await fetch(`${BASE}/rest/v1/wonseo_settings?id=eq.1&select=credit`, { headers: headers() });
+    if (!r.ok) throw new Error(`credit read ${r.status}`);
+    return (await r.json())[0]?.credit ?? null;
+  },
+  async saveCredit(credit) {
+    const r = await fetch(`${BASE}/rest/v1/wonseo_settings?id=eq.1`, { method: 'PATCH', headers: headers(), body: JSON.stringify({ credit }) });
+    if (!r.ok) throw new Error(`credit save ${r.status}`);
+  },
 };
 
 /** Ask Supabase Auth who owns this access token (it checks the signature and expiry). */

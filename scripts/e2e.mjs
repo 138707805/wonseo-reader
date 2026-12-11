@@ -55,13 +55,20 @@ for (let i = 0; ; i++) {
   await new Promise((r) => setTimeout(r, 500));
 }
 
-/** Mocked admin API: tok-admin is an admin, tok-user is a signed-in non-admin. */
+let adminCredit = null;
+/** Mocked admin API: tok-admin (or the permanent link wa_test) is an admin, tok-user is a signed-in non-admin. */
 function adminReply(auth, body) {
   if (auth === 'Bearer tok-user') return { status: 403, json: { error: '관리자 권한이 없는 계정입니다.', userId: 'u-user', email: 'user@example.com' } };
-  if (auth !== 'Bearer tok-admin') return { status: 401, json: { error: '로그인이 필요합니다.' } };
+  if (auth !== 'Bearer tok-admin' && auth !== 'AdminKey wa_test') return { status: 401, json: { error: '로그인이 필요합니다.' } };
+  if (body.action === 'credit') adminCredit = { usd: body.usd, at: '2026-11-02T12:00:00Z' };
   const defaults = { claudeUsdPerIpMonth: 0.5, claudeUsdAllMonth: 5, groqPerIpDay: 100, groqPerIpMonth: 1000, translateModel: 'claude-opus-5-5' };
   return { json: {
     email: 'admin@example.com',
+    ...(body.action === 'link' ? { link: 'wa_test' } : {}),
+    credit: adminCredit,
+    platform: adminCredit
+      ? { configured: true, monthUsd: 12.5, refreshedAt: '2026-11-02T08:00:00Z', spentSinceCredit: 2.5, remainingUsd: adminCredit.usd - 2.5 }
+      : { configured: true, monthUsd: 12.5, refreshedAt: '2026-11-02T08:00:00Z' },
     settings: body.action === 'save' ? body.settings : defaults,
     defaults,
     bounds: { claudeUsdPerIpMonth: 20, claudeUsdAllMonth: 100, groqPerIpDay: 1000, groqPerIpMonth: 10000 },
@@ -266,11 +273,33 @@ try {
   await page.getByLabel('해석에 쓸 Claude 모델').selectOption('claude-haiku-5-5');
   await page.getByLabel(/Claude 한도 \(IP 하나당/).fill('3');
   await page.getByText(/IP 하나당 한 달 약 \d+쪽/).waitFor();
-  await page.getByRole('button', { name: '저장' }).click();
+  await page.getByRole('button', { name: '저장', exact: true }).click();
   await page.getByText('저장했습니다.').waitFor();
   const save = sent.findLast((b) => b.task === 'admin' && b.action === 'save');
   assert.deepEqual(save.settings, { claudeUsdPerIpMonth: 3, claudeUsdAllMonth: 5, groqPerIpDay: 100, groqPerIpMonth: 1000, translateModel: 'claude-haiku-5-5' });
+
+  // Claude API balance: org cost from the platform, entered balance minus spend since.
+  const balance = page.getByRole('region', { name: 'Claude API 잔액' });
+  await balance.getByText('$12.50').waitFor();
+  await balance.getByLabel('Console의 남은 크레딧($)').fill('40');
+  await balance.getByRole('button', { name: '잔액 저장' }).click();
+  await balance.getByText('$37.50').waitFor();
+  assert.equal(sent.findLast((b) => b.action === 'credit').usd, 40);
+  await balance.getByText(/남은 잔액으로 지금 모델 해석 약 [\d,]+쪽/).waitFor();
+
+  // Permanent admin link: made here, then opens the page in a browser with no login.
+  await page.getByRole('button', { name: '링크 만들기' }).click();
+  const linkBox = page.getByLabel('새 관리자 링크');
+  assert.match(await linkBox.inputValue(), /\/admin#key=wa_test$/);
   if (shots) await page.screenshot({ path: join(shots, '6-admin.png'), fullPage: true });
+  const permanent = await linkBox.inputValue();
+  await page.evaluate(() => localStorage.clear()); // no login session any more
+  await page.goto('about:blank');
+  await page.goto(permanent);
+  await page.getByRole('region', { name: '이번 달 사용량' }).getByText('$0.12').waitFor();
+  assert.equal(new URL(page.url()).hash, '', 'the link secret is removed from the address bar');
+  await page.reload(); // kept in this browser
+  await page.getByRole('region', { name: '이번 달 사용량' }).waitFor();
 
   console.log('E2E OK');
 } finally {

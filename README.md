@@ -29,6 +29,11 @@
 - **관리자 로그인**: Supabase Auth 이메일 링크(무료 요금제 기본 메일은 코드 없이 링크만 보냄). 링크가 `/admin#access_token=…`으로 돌아오면
   브라우저에 세션을 저장. 관리자 여부는 Edge 함수가 토큰을 Auth에 확인한 뒤 표 `wonseo_admins`로 판단.
   관리자 추가: 그 계정으로 한 번 로그인(화면에 계정 ID가 보임) → SQL `insert into wonseo_admins (user_id) values ('<계정 ID>');`
+- **계속 쓰는 관리자 링크** (`/admin#key=wa_…`): 관리자 페이지에서 만듦. 비밀값은 주소의 `#` 뒤에만 있어 서버 기록에 남지 않고,
+  DB에는 SHA-256만 저장(`wonseo_admins.link_hash`). 새로 만들거나 끄면 이전 링크는 바로 무효.
+- **Claude API 잔액**: Edge 비밀값 `ANTHROPIC_ADMIN_KEY`(Console Admin API 키)가 있으면 Usage and Cost Analytics API로 조직 전체의
+  이번 달 비용을 읽음(4~24시간 지연). 잔액 API는 없어서, 관리자가 Console 결제 화면의 잔액을 한 번 입력하면(`wonseo_settings.credit`)
+  그 뒤 비용을 빼서 추정 잔액과 해석 가능한 쪽 수를 보여 줌.
 - 숨은 글자 감지(PDF): 쪽을 그려 각 글자 상자 안에 실제로 잉크가 있는지(밝기 차이) 확인 → 색·투명·가림·보이지 않음 모드를 한 번에 잡음.
 - 한글(`lib/hwp.ts`, 라이브러리 없이 브라우저에서): HWP 5.0(OLE 복합 파일 + zlib 레코드)과 HWPX(zip + XML)에서 본문·표·각주 글자를 뽑고,
   글자색을 글자 음영 → 표 칸 배경 → 쪽 배경과 비교. 쪽 나눔은 한글에 저장된 줄 위치(vertpos)로 계산. 시험 파일은 `tests/fixtures/`.

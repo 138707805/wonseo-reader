@@ -3,6 +3,7 @@
 const AUTH = 'https://scsbabdqfvwhdocibuup.supabase.co/auth/v1';
 const KEY = 'sb_publishable_Ey3Czc-CwbrrI-cu4_F3kA_JaobEf6E'; // public by design: it only lets a browser talk to Supabase Auth
 const STORE = 'adminSession';
+const LINK_KEY = 'adminLinkKey'; // secret of a permanent admin link (/admin#key=…), kept in this browser
 
 type Session = { access_token: string; refresh_token: string; expires_at: number };
 
@@ -31,6 +32,11 @@ export async function sendLink(email: string) {
 /** After the link: keep the session from the URL hash and clean the address bar. Returns an error message from Auth, if any. */
 export function takeLinkSession(): string {
   const h = new URLSearchParams(location.hash.slice(1));
+  if (h.get('key')) {
+    localStorage.setItem(LINK_KEY, h.get('key')!);
+    history.replaceState(null, '', location.pathname + location.search);
+    return '';
+  }
   if (!h.has('access_token') && !h.has('error')) return '';
   history.replaceState(null, '', location.pathname + location.search);
   if (h.get('error')) return h.get('error_code') === 'otp_expired' ? '로그인 링크가 만료되었거나 이미 쓰였습니다. 새 링크를 받아 주세요.' : h.get('error_description') || '로그인하지 못했습니다.';
@@ -49,7 +55,18 @@ export async function getToken(): Promise<string | null> {
   return data.access_token;
 }
 
+/** Authorization header for the admin API: the permanent link if this browser has one, else the login session. */
+export async function adminAuth(): Promise<string | null> {
+  const key = localStorage.getItem(LINK_KEY);
+  if (key) return `AdminKey ${key}`;
+  const token = await getToken();
+  return token ? `Bearer ${token}` : null;
+}
+
+export const forgetLinkKey = () => localStorage.removeItem(LINK_KEY);
+
 export async function logout() {
+  forgetLinkKey();
   const s = load();
   save(null);
   if (s) await call('/logout', {}, s.access_token).catch(() => {});
