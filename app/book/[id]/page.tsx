@@ -1,0 +1,339 @@
+'use client';
+import Link from 'next/link';
+import { useParams, useRouter } from 'next/navigation';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { all, get, put, type Book } from '@/lib/db';
+import { ai } from '@/lib/ai';
+import { chunkPages, rankPages, searchPages } from '@/lib/text';
+import type { Pdf } from '@/lib/pdf';
+import { Rich } from '@/components/Rich';
+
+type Tab = 'tr' | 'sum' | 'ask' | 'find' | 'hidden';
+const MAX_SUMMARY_PAGES = 60;
+
+function Highlight({ text, q }: { text: string; q: string }) {
+  if (q.trim().length < 2) return <>{text}</>;
+  const esc = q.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return <>{text.split(new RegExp(`(${esc})`, 'gi')).map((s, i) => (i % 2 ? <mark key={i}>{s}</mark> : s))}</>;
+}
+
+export default function Reader() {
+  const { id } = useParams<{ id: string }>();
+  const router = useRouter();
+  const [book, setBook] = useState<Book | null | undefined>();
+  const [pdf, setPdf] = useState<Pdf | null>(null);
+  const [page, setPage] = useState(1);
+  const [jump, setJump] = useState('1');
+  const [view, setView] = useState<'text' | 'image'>('text');
+  const [pane, setPane] = useState<'left' | 'right'>('left');
+  const [tab, setTab] = useState<Tab>('tr');
+  const [query, setQuery] = useState('');
+  const [auto, setAuto] = useState(false);
+  const [tr, setTr] = useState<string | null>(null);
+  const [busy, setBusy] = useState('');
+  const [err, setErr] = useState('');
+  const [sum, setSum] = useState({ from: 1, to: 1, text: '' });
+  const [ask, setAsk] = useState({ q: '', scope: 'book' as 'book' | 'all', text: '' });
+  const [askBooks, setAskBooks] = useState<Book[]>([]);
+  const [sel, setSel] = useState('');
+  const [explain, setExplain] = useState<{ src: string; text: string } | null>(null);
+  const [scale, setScale] = useState(0);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const imgWrapRef = useRef<HTMLDivElement>(null);
+  const textRef = useRef<HTMLDivElement>(null);
+  const pageRef = useRef(1);
+  pageRef.current = page;
+
+  const go = useCallback((n: number) => {
+    if (!book) return;
+    const p = Math.min(book.pageCount, Math.max(1, Math.round(n) || 1));
+    setPage(p);
+    setJump(String(p));
+    window.scrollTo({ top: 0 });
+  }, [book]);
+
+  // Load the book and its PDF.
+  useEffect(() => {
+    let doc: Pdf | undefined;
+    (async () => {
+      const b = await get<Book>('books', id);
+      setBook(b ?? null);
+      if (!b) return;
+      const params = new URLSearchParams(location.search);
+      const p = Math.min(b.pageCount, Math.max(1, Number(params.get('p')) || 1));
+      const q = params.get('q') ?? '';
+      setPage(p); setJump(String(p)); setQuery(q); if (q) setTab('find');
+      setSum({ from: p, to: Math.min(b.pageCount, p + 9), text: '' });
+      setAuto(localStorage.getItem('autoTranslate') === '1');
+      const file = await get<Blob>('files', id);
+      if (file) {
+        const { openPdf } = await import('@/lib/pdf');
+        doc = await openPdf(await file.arrayBuffer());
+        setPdf(doc);
+      }
+    })();
+    return () => { doc?.destroy(); };
+  }, [id]);
+
+  // Remember position; load cached translation.
+  useEffect(() => {
+    if (!book) return;
+    localStorage.setItem(`last:${id}`, String(page));
+    history.replaceState(null, '', `?p=${page}${query ? `&q=${encodeURIComponent(query)}` : ''}`);
+    setTr(null); setErr(''); setSel('');
+    get<string>('cache', `${id}:tr:${page}`).then((t) => {
+      if (t) setTr(t);
+      else if (auto && book.pages[page - 1].text) translate();
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [book, page]);
+
+  // Draw the page image when shown.
+  useEffect(() => {
+    if (view !== 'image' || !pdf || !canvasRef.current || !imgWrapRef.current) return;
+    const width = Math.min(imgWrapRef.current.parentElement!.clientWidth, 900);
+    import('@/lib/pdf').then(({ renderPage }) => renderPage(pdf, page, canvasRef.current!, width)).then((s) => { if (s) setScale(s); });
+  }, [view, pdf, page]);
+
+  // Keyboard paging.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.target as HTMLElement).closest('input, textarea, select')) return;
+      if (e.key === 'ArrowRight') go(page + 1);
+      if (e.key === 'ArrowLeft') go(page - 1);
+    };
+    addEventListener('keydown', onKey);
+    return () => removeEventListener('keydown', onKey);
+  }, [go, page]);
+
+  // Show "explain selection" when text is selected in the original.
+  useEffect(() => {
+    const onSel = () => {
+      const s = getSelection();
+      const t = s?.toString().trim() ?? '';
+      // Keep the last selection: tapping the button can clear it on touch screens.
+      if (s && t.length > 1 && t.length < 2000 && textRef.current?.contains(s.anchorNode)) setSel(t);
+    };
+    document.addEventListener('selectionchange', onSel);
+    return () => document.removeEventListener('selectionchange', onSel);
+  }, []);
+
+  if (book === undefined) return <main className="wrap muted">불러오는 중…</main>;
+  if (book === null) return <main className="wrap">책을 찾지 못했습니다. <Link href="/">서재로</Link></main>;
+
+  const cur = book.pages[page - 1];
+  const paras = cur.text ? cur.text.split('\n\n') : [];
+  const onWait = (s: number) => setBusy(`AI 무료 한도 대기 중… ${s}초`);
+
+  async function run(label: string, fn: () => Promise<void>) {
+    setBusy(label); setErr('');
+    try { await fn(); } catch (e) { setErr((e as Error).message); } finally { setBusy(''); }
+  }
+
+  function translate() {
+    const p = page, text = book!.pages[p - 1].text;
+    return run('해석하는 중…', async () => {
+      const t = await ai('translate', { text }, onWait);
+      await put('cache', `${id}:tr:${p}`, t);
+      if (pageRef.current === p) setTr(t); // ignore if the reader already moved on
+    });
+  }
+
+  function summarize(from: number, to: number) {
+    const a = Math.max(1, Math.min(from, to)), b = Math.min(book!.pageCount, Math.max(from, to), a + MAX_SUMMARY_PAGES - 1);
+    return run('요약하는 중…', async () => {
+      const key = `${id}:sum:${a}-${b}`;
+      const cached = await get<string>('cache', key);
+      if (cached) { setSum({ from: a, to: b, text: cached }); return; }
+      const pages = book!.pages.slice(a - 1, b).map((p, i) => ({ n: a + i, text: p.text })).filter((p) => p.text);
+      if (!pages.length) throw new Error('이 범위에는 글자가 없습니다.');
+      const chunks = chunkPages(pages, 8000);
+      const parts: string[] = [];
+      for (const [i, c] of chunks.entries()) {
+        setBusy(`요약하는 중… ${i + 1}/${chunks.length}`);
+        parts.push(await ai('summarize', { text: c }, onWait));
+      }
+      const text = parts.length > 1 ? await ai('summarize', { text: parts.join('\n\n') }, onWait) : parts[0];
+      await put('cache', key, text);
+      setSum({ from: a, to: b, text });
+    });
+  }
+
+  function askQuestion() {
+    const q = ask.q.trim();
+    if (!q) return;
+    return run('책에서 관련 부분을 찾는 중…', async () => {
+      // #1 is always the open book, then the rest by title, so citations stay predictable.
+      const others = ask.scope === 'all' ? (await all<Book>('books')).filter((b) => b.id !== id).sort((a, b) => a.title.localeCompare(b.title)) : [];
+      const books = [book!, ...others];
+      setAskBooks(books);
+      const kws = (await ai('keywords', { question: q }, onWait)).split(/[,\n]/);
+      kws.push(...(q.match(/[A-Za-z][A-Za-z-]{2,}/g) ?? []));
+      const flat = books.flatMap((b, k) => b.pages.map((p, i) => ({ tag: ask.scope === 'all' ? `#${k + 1} p.${i + 1}` : `p.${i + 1}`, text: p.text })));
+      const top = rankPages(flat.map((f) => f.text), kws, 5);
+      if (!top.length) throw new Error('관련 부분을 찾지 못했습니다. 영어 단어로 다시 물어보세요.');
+      setBusy('답을 쓰는 중…');
+      const text = await ai('ask', { question: q, text: top.map((i) => `[${flat[i].tag}]\n${flat[i].text.slice(0, 3500)}`).join('\n\n') }, onWait);
+      setAsk((s) => ({ ...s, text }));
+    });
+  }
+
+  function cite(p: number, k?: number) {
+    const target = k ? askBooks[k - 1] : book;
+    if (target && target.id !== id) router.push(`/book/${target.id}?p=${p}`);
+    else { go(p); setPane('left'); }
+  }
+
+  function explainSel() {
+    const src = sel;
+    run('선택한 부분 해석 중…', async () => {
+      const text = await ai('explain', { text: src, context: cur.text }, onWait);
+      setExplain({ src, text });
+      setSel('');
+    });
+  }
+
+  const hits = tab === 'find' ? searchPages(book.pages.map((p) => p.text), query, 200) : [];
+  const allHidden = book.pages.flatMap((p, i) => p.hidden.map((h) => ({ ...h, page: i + 1 })));
+
+  return (
+    <>
+      <header className="bar row">
+        <Link href="/">← 서재</Link>
+        <span className="title" title={book.title}>{book.title}</span>
+        <span className="row" style={{ marginLeft: 'auto' }}>
+          <button onClick={() => go(page - 1)} disabled={page <= 1} aria-label="이전 쪽">◀</button>
+          <form className="row" onSubmit={(e) => { e.preventDefault(); go(Number(jump)); }}>
+            <input type="number" min={1} max={book.pageCount} value={jump} onChange={(e) => setJump(e.target.value)} aria-label="쪽 번호로 이동" />
+            <span className="muted">/ {book.pageCount}</span>
+          </form>
+          <button onClick={() => go(page + 1)} disabled={page >= book.pageCount} aria-label="다음 쪽">▶</button>
+        </span>
+        <div className="panes-switch row tabs" style={{ width: '100%', margin: 0 }}>
+          <button aria-selected={pane === 'left'} onClick={() => setPane('left')}>원문</button>
+          <button aria-selected={pane === 'right'} onClick={() => setPane('right')}>해석·도구</button>
+        </div>
+      </header>
+
+      <div className="reader" data-pane={pane}>
+        <section className="pane left">
+          <div className="tabs">
+            <button aria-selected={view === 'text'} onClick={() => setView('text')}>글자로 보기</button>
+            <button aria-selected={view === 'image'} onClick={() => setView('image')}>원본 쪽 보기</button>
+          </div>
+          {view === 'text' ? (
+            <div ref={textRef} className="original" lang="en">
+              {paras.length ? paras.map((p, i) => <p key={i}><Highlight text={p} q={tab === 'find' ? query : ''} /></p>) : (
+                <p className="muted" lang="ko">이 쪽에서 글자를 찾지 못했습니다(그림이나 스캔본일 수 있음). &lsquo;원본 쪽 보기&rsquo;로 확인하세요.</p>
+              )}
+              <p className="muted" lang="ko">원문의 단어나 문장을 드래그해서 고르면 &lsquo;선택한 부분 해석&rsquo; 버튼이 나옵니다.</p>
+            </div>
+          ) : (
+            <div ref={imgWrapRef} className="page-img">
+              <canvas ref={canvasRef} aria-label={`${page}쪽 원본`} />
+              {scale > 0 && cur.hidden.map((h, i) => (
+                <div key={i} className="hidden-box" title={`숨은 글자: ${h.text}`}
+                  style={{ left: h.rect[0] * scale, top: h.rect[1] * scale, width: Math.max(8, (h.rect[2] - h.rect[0]) * scale), height: Math.max(8, (h.rect[3] - h.rect[1]) * scale) }} />
+              ))}
+            </div>
+          )}
+          {cur.hidden.length > 0 && (
+            <div className="hidden-list" style={{ marginTop: 16 }}>
+              <strong className="error">이 쪽의 숨은 글자 {cur.hidden.length}곳</strong> <span className="muted">(사람 눈엔 안 보이게 넣은 글자 · AI에는 보내지 않음)</span>
+              <ul>{cur.hidden.map((h, i) => <li key={i}>&ldquo;{h.text}&rdquo; <span className="muted">— {h.reason}</span></li>)}</ul>
+            </div>
+          )}
+        </section>
+
+        <section className="pane right">
+          <div className="tabs" role="tablist">
+            {([['tr', '해석'], ['sum', '요약'], ['ask', '질문'], ['find', '찾기'], ['hidden', `숨은 글자 ${allHidden.length}`]] as const).map(([t, label]) => (
+              <button key={t} role="tab" aria-selected={tab === t} onClick={() => setTab(t)}>{label}</button>
+            ))}
+          </div>
+          {busy && <p role="status" className="muted">{busy}</p>}
+          {err && <p role="alert" className="error">{err}</p>}
+
+          {tab === 'tr' && (
+            <div className="stack">
+              <div className="row">
+                <button className="primary" onClick={translate} disabled={!!busy || !cur.text}>{tr ? '다시 해석' : `${page}쪽 해석하기`}</button>
+                <label className="row muted"><input type="checkbox" checked={auto} onChange={(e) => { setAuto(e.target.checked); localStorage.setItem('autoTranslate', e.target.checked ? '1' : '0'); }} /> 쪽을 넘기면 자동 해석</label>
+              </div>
+              {tr ? <div className="translation">{tr.split(/\n{2,}/).map((p, i) => <p key={i}>{p}</p>)}</div> : !busy && <p className="muted">아직 해석하지 않은 쪽입니다. 한 번 해석한 쪽은 저장되어 다시 열 때 바로 보입니다.</p>}
+            </div>
+          )}
+
+          {tab === 'sum' && (
+            <div className="stack">
+              <div className="row">
+                <button onClick={() => summarize(page, page)} disabled={!!busy}>{page}쪽 요약</button>
+                <span className="muted">범위</span>
+                <input type="number" min={1} max={book.pageCount} value={sum.from} onChange={(e) => setSum({ ...sum, from: Number(e.target.value) })} aria-label="시작 쪽" style={{ width: 72 }} />
+                ~
+                <input type="number" min={1} max={book.pageCount} value={sum.to} onChange={(e) => setSum({ ...sum, to: Number(e.target.value) })} aria-label="끝 쪽" style={{ width: 72 }} />
+                <button className="primary" onClick={() => summarize(sum.from, sum.to)} disabled={!!busy}>범위 요약</button>
+              </div>
+              <p className="muted">한 번에 최대 {MAX_SUMMARY_PAGES}쪽. 장(chapter) 단위로 범위를 잡으면 좋습니다.</p>
+              {sum.text && <div className="card"><Rich text={sum.text} onCite={cite} /></div>}
+            </div>
+          )}
+
+          {tab === 'ask' && (
+            <form className="stack" onSubmit={(e) => { e.preventDefault(); askQuestion(); }}>
+              <textarea rows={3} style={{ width: '100%' }} placeholder="예: 3장에서 저자가 말하는 핵심 주장은? / 'opportunity cost'의 정의는?" value={ask.q} onChange={(e) => setAsk({ ...ask, q: e.target.value })} aria-label="질문" />
+              <div className="row">
+                <label className="row"><input type="radio" checked={ask.scope === 'book'} onChange={() => setAsk({ ...ask, scope: 'book' })} /> 이 책</label>
+                <label className="row"><input type="radio" checked={ask.scope === 'all'} onChange={() => setAsk({ ...ask, scope: 'all' })} /> 서재의 모든 책</label>
+                <button className="primary" disabled={!!busy || !ask.q.trim()}>질문하기</button>
+              </div>
+              <p className="muted">책에서 관련 쪽을 찾아 그 내용만으로 답합니다. 답의 [p.N]을 누르면 그 쪽으로 갑니다.</p>
+              {ask.text && (
+                <div className="card">
+                  <Rich text={ask.text} onCite={cite} />
+                  {askBooks.length > 1 && <p className="muted">{askBooks.map((b, k) => `#${k + 1} ${b.title}`).join(' · ')}</p>}
+                </div>
+              )}
+            </form>
+          )}
+
+          {tab === 'find' && (
+            <div className="stack">
+              <input type="search" style={{ width: '100%' }} placeholder="이 책에서 찾기 (영어 단어·구절)" value={query} onChange={(e) => setQuery(e.target.value)} aria-label="이 책에서 찾기" autoFocus />
+              {query.trim().length > 1 && <p className="muted">{hits.length}{hits.length === 200 ? '+' : ''}곳</p>}
+              <ul className="hits">
+                {hits.map((h, i) => (
+                  <li key={i}><button className="link" onClick={() => { go(h.page); setPane('left'); setView('text'); }}>p.{h.page}</button> <span className="muted"><Highlight text={h.snippet} q={query} /></span></li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {tab === 'hidden' && (
+            <div className="stack">
+              <p className="muted">
+                흰 글씨, 아주 작은 글씨, 가려진 글씨, 페이지 밖 글씨처럼 사람 눈에는 안 보이지만 프로그램은 읽는 글자입니다.
+                AI에게 몰래 지시를 넣는 데 쓰일 수 있어 AI에는 보내지 않습니다. 과제 파일이라면 교수님이 AI 사용 확인용으로 넣었을 수 있으니 수업 규칙을 따르세요.
+              </p>
+              {allHidden.length === 0 ? <p>이 책에서는 숨은 글자를 찾지 못했습니다.</p> : (
+                <ul className="hits">
+                  {allHidden.map((h, i) => (
+                    <li key={i}><button className="link" onClick={() => { go(h.page); setView('image'); setPane('left'); }}>p.{h.page}</button> &ldquo;{h.text}&rdquo; <span className="muted">— {h.reason}</span></li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+        </section>
+      </div>
+
+      {sel && !explain && <button className="primary selbar" onMouseDown={(e) => e.preventDefault()} onClick={explainSel} disabled={!!busy}>선택한 부분 해석: &ldquo;{sel.length > 30 ? sel.slice(0, 30) + "…" : sel}&rdquo;</button>}
+      {explain && (
+        <aside className="sheet" aria-label="선택한 부분 해석">
+          <div className="row"><strong lang="en" style={{ fontFamily: 'Georgia, serif' }}>&ldquo;{explain.src.slice(0, 200)}&rdquo;</strong><button style={{ marginLeft: 'auto' }} onClick={() => setExplain(null)}>닫기</button></div>
+          <Rich text={explain.text} onCite={cite} />
+        </aside>
+      )}
+    </>
+  );
+}

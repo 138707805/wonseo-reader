@@ -1,0 +1,81 @@
+// Browser-only PDF handling (pdf.js). Imported dynamically so the server never loads it.
+import * as pdfjs from 'pdfjs-dist';
+import type { TextItem } from 'pdfjs-dist/types/src/display/api';
+import type { Hidden, Page } from './db';
+import { hiddenReason, inkContrast, stripZeroWidth, toParagraphs, type Line } from './text';
+
+pdfjs.GlobalWorkerOptions.workerSrc = new URL('pdfjs-dist/build/pdf.worker.min.mjs', import.meta.url).toString();
+
+const SCAN_SCALE = 1.5;
+
+export const openPdf = (data: ArrayBuffer) => pdfjs.getDocument({ data: new Uint8Array(data) }).promise;
+export type Pdf = Awaited<ReturnType<typeof openPdf>>;
+
+/** Extract visible text per page and find text a reader cannot see (white, tiny, covered, off-page). */
+export async function readPages(pdf: Pdf, onProgress: (done: number) => void): Promise<Page[]> {
+  const pages: Page[] = [];
+  const canvas = document.createElement('canvas');
+  const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
+  for (let n = 1; n <= pdf.numPages; n++) {
+    const page = await pdf.getPage(n);
+    const vp = page.getViewport({ scale: SCAN_SCALE });
+    canvas.width = Math.ceil(vp.width);
+    canvas.height = Math.ceil(vp.height);
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    await page.render({ canvas, canvasContext: ctx, viewport: vp }).promise;
+    const px = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+
+    const items = (await page.getTextContent()).items.filter((i): i is TextItem => 'str' in i);
+    const lines: Line[] = [];
+    const hidden: Hidden[] = [];
+    let cur: Line | null = null;
+    for (const it of items) {
+      const [, , c, d, x, y] = it.transform;
+      const fontH = Math.hypot(c, d);
+      if (it.str.trim()) {
+        const r = vp.convertToViewportRectangle([x, y, x + it.width, y + fontH]);
+        const rect = [Math.min(r[0], r[2]), Math.min(r[1], r[3]), Math.max(r[0], r[2]), Math.max(r[1], r[3])];
+        // shortcut: text hidden under an image still has ink there, so it is missed; add an image-layer check if users report it.
+        const reason = hiddenReason(rect, canvas.width, canvas.height, fontH * SCAN_SCALE, inkContrast(px, canvas.width, canvas.height, rect), it.str);
+        if (reason) {
+          hidden.push({ text: stripZeroWidth(it.str), reason, rect: rect.map((v) => v / SCAN_SCALE) });
+          if (it.hasEOL && cur) { lines.push(cur); cur = null; }
+          continue;
+        }
+      }
+      const str = stripZeroWidth(it.str);
+      if (cur && Math.abs(cur.y - y) > fontH * 0.5 && str.trim()) { lines.push(cur); cur = null; }
+      if (!cur) cur = { text: '', y, h: fontH };
+      cur.text += str;
+      if (it.hasEOL) { lines.push(cur); cur = null; }
+    }
+    if (cur) lines.push(cur);
+    pages.push({ text: toParagraphs(lines), hidden });
+    page.cleanup();
+    onProgress(n);
+  }
+  return pages;
+}
+
+const running = new WeakMap<HTMLCanvasElement, { cancel(): void }>();
+
+/** Draw page n into the canvas at a CSS width; returns CSS px per PDF unit, or null if superseded. */
+export async function renderPage(pdf: Pdf, n: number, canvas: HTMLCanvasElement, width: number) {
+  const page = await pdf.getPage(n);
+  running.get(canvas)?.cancel(); // one render per canvas at a time
+  const scale = width / page.getViewport({ scale: 1 }).width;
+  const vp = page.getViewport({ scale: scale * devicePixelRatio });
+  canvas.width = Math.ceil(vp.width);
+  canvas.height = Math.ceil(vp.height);
+  canvas.style.width = `${width}px`;
+  const task = page.render({ canvas, viewport: vp });
+  running.set(canvas, task);
+  try {
+    await task.promise;
+    return scale;
+  } catch (e) {
+    if ((e as Error).name === 'RenderingCancelledException') return null;
+    throw e;
+  }
+}

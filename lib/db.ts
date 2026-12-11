@@ -1,0 +1,44 @@
+// Books live only in this browser (IndexedDB): nothing is uploaded except the text sent for AI.
+
+export type Hidden = { text: string; reason: string; rect: number[] }; // rect at scale 1, top-left origin
+export type Page = { text: string; hidden: Hidden[] };
+export type Book = {
+  id: string; title: string; fileName: string; addedAt: number;
+  pageCount: number; pages: Page[];
+};
+
+type Store = 'books' | 'files' | 'cache';
+
+let dbp: Promise<IDBDatabase> | undefined;
+function db(): Promise<IDBDatabase> {
+  dbp ??= new Promise((resolve, reject) => {
+    const req = indexedDB.open('wonseo-reader', 1);
+    req.onupgradeneeded = () => {
+      for (const s of ['books', 'files', 'cache']) req.result.createObjectStore(s);
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+  return dbp;
+}
+
+async function run<T>(store: Store, mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBRequest): Promise<T> {
+  const tx = (await db()).transaction(store, mode);
+  const req = fn(tx.objectStore(store));
+  return new Promise((resolve, reject) => {
+    tx.oncomplete = () => resolve(req.result as T);
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error);
+  });
+}
+
+export const get = <T>(store: Store, key: string) => run<T | undefined>(store, 'readonly', (s) => s.get(key));
+export const put = (store: Store, key: string, value: unknown) => run(store, 'readwrite', (s) => s.put(value, key));
+export const all = <T>(store: Store) => run<T[]>(store, 'readonly', (s) => s.getAll());
+
+export async function deleteBook(id: string) {
+  await run('books', 'readwrite', (s) => s.delete(id));
+  await run('files', 'readwrite', (s) => s.delete(id));
+  const range = IDBKeyRange.bound(`${id}:`, `${id}:￿`);
+  await run('cache', 'readwrite', (s) => s.delete(range));
+}
