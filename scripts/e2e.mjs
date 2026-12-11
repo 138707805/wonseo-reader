@@ -99,6 +99,7 @@ try {
       keywords: 'photosynthesis, light, energy',
       ask: '광합성은 빛을 화학 에너지로 바꾸는 과정입니다 [#1 p.2]. 기회비용과도 연결됩니다 [#2 p.1].',
       explain: '1) 해석: 미토콘드리아는 세포의 에너지를 만든다.\n2) 핵심 어휘: **produce** 생산하다',
+      quiz: '**정답:** b) mitochondria\n**근거:** "Mitochondria produce energy for the cell." [p.1]\n**설명:** 미토콘드리아가 세포의 에너지를 만듭니다.',
     };
     await route.fulfill({ json: { text: replies[body.task], engine: body.engine ?? 'claude', ...(body.task === 'ask' ? { notice: '이번 달 Claude 사용량을 다 써서 무료 엔진(Groq)으로 처리했습니다.' } : {}) } });
   });
@@ -194,6 +195,29 @@ try {
   await page.getByRole('button', { name: /선택한 부분 해석/ }).click();
   await page.getByRole('complementary', { name: '선택한 부분 해석' }).getByText('핵심 어휘').waitFor();
   await page.getByRole('button', { name: '닫기' }).click();
+
+  // Quiz: pasted questions are split, related pages show at once, then the AI answer with its page.
+  await page.getByRole('tab', { name: '퀴즈' }).click();
+  await page.getByLabel('퀴즈 문제').fill('1. Which organelle produces energy?\na) nucleus\nb) mitochondria\n2. 광합성이란?');
+  const quizFrom = sent.length;
+  await page.getByRole('button', { name: '빠르게 찾기' }).click();
+  const q1 = page.getByRole('region', { name: '문제 1' }), q2 = page.getByRole('region', { name: '문제 2' });
+  await q1.getByText('정답:').waitFor();
+  await q2.getByText('정답:').waitFor();
+  assert.equal(await page.getByRole('region', { name: /^문제 \d+$/ }).count(), 2, 'two questions');
+  assert.match(await q1.innerText(), /관련 쪽\s*p\.1[\s\S]*Mitochondria produce energy for the cell\./, 'page and sentence found without AI');
+  const quizSent = sent.slice(quizFrom);
+  assert.equal(quizSent.filter((b) => b.task === 'quiz').length, 2);
+  assert.match(quizSent.find((b) => b.task === 'quiz' && /organelle/.test(b.question)).text, /^\[p\.1\]/);
+  assert.ok(quizSent.some((b) => b.task === 'keywords' && /광합성/.test(b.question)), 'a Korean question about an English book gets English search words');
+  assert.match(quizSent.find((b) => b.task === 'quiz' && /광합성/.test(b.question)).text, /^\[p\.2\]/);
+  if (shots) await page.screenshot({ path: join(shots, '3b-quiz.png') });
+  await q2.getByRole('button', { name: 'p.2' }).first().click();
+  await page.locator('.original').getByText('Photosynthesis turns light').waitFor();
+  const quizCount = sent.length;
+  await q1.getByRole('button', { name: '[p.1]' }).click(); // a citation inside the answer must not resend the quiz
+  await page.locator('.original').getByText('Cells are the basic unit of life.').waitFor();
+  assert.equal(sent.length, quizCount);
 
   // Hidden list → page image with red boxes.
   await page.getByRole('tab', { name: /숨은 글자/ }).click();

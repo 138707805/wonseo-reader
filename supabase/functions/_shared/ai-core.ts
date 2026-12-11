@@ -92,6 +92,13 @@ const TASKS: Record<string, string> = {
   ask:
     'Answer the student\'s <question> in Korean using only the excerpts in <book>. Excerpts start with a tag like [p.12] or [#2 p.12]; cite the tags you used exactly as written, e.g. [p.12]. ' +
     'If the excerpts do not contain the answer, say "책의 관련 부분에서 답을 찾지 못했습니다" and suggest what to search for.',
+  quiz:
+    'The student is solving a quiz about the book: <question> is one quiz question, maybe with answer choices. Using only the excerpts in <book> ' +
+    '(each starts with a tag like [p.12]), reply in Korean in exactly three lines:\n' +
+    '**정답:** the answer (for multiple choice the choice label and its text; for true/false 참 or 거짓; otherwise a short answer)\n' +
+    '**근거:** the sentence from the excerpt that supports it, quoted in its original language, then its tag, e.g. [p.12]\n' +
+    '**설명:** one or two short sentences.\n' +
+    'If the excerpts do not contain the answer, write "**정답:** 책의 관련 부분에서 찾지 못함" and, on the next lines, words to search for. Never present a guess as the book\'s answer.',
 };
 
 const CORS = {
@@ -114,7 +121,7 @@ async function ipKey(req: Request): Promise<string> {
 const claudeOn = (env: Deps['env']) => !!env('ANTHROPIC_API_KEY') && /^\s*["']?true["']?\s*$/i.test(env('CLAUDE_ENABLED') ?? '');
 // Expected, not worst-case, cost of the next call: a translated page measured ~0.5 output tokens per input character (thinking
 // included); other answers are short. shortcut: a call can still cost up to max_tokens, so a cap can be passed by part of one call.
-const expectedOut = (task: string, chars: number) => Math.min(CLAUDE_MAX_TOKENS, task === 'translate' ? 1000 + chars * 0.6 : task === 'keywords' ? 500 : 3000);
+const expectedOut = (task: string, chars: number) => Math.min(CLAUDE_MAX_TOKENS, task === 'translate' ? 1000 + chars * 0.6 : task === 'keywords' ? 500 : task === 'quiz' ? 1500 : 3000);
 const expectedCost = (task: string, chars: number, model: Model) => ((chars / 3 + 1500) * MODELS[model].input + expectedOut(task, chars) * MODELS[model].output) / 1e6;
 
 type Spend = { ipUsd: number; allUsd: number; groqDay: number; groqMonth: number };

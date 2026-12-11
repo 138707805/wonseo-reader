@@ -4,13 +4,15 @@ import { useParams, useRouter } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { all, get, put, type Book } from '@/lib/db';
 import { ai, getStatus, type Price } from '@/lib/ai';
-import { chunkPages, fmtTokens, fmtUsd, isKorean, questionWords, rankPages, searchPages, translateEstimate } from '@/lib/text';
+import { bestSentence, chunkPages, fmtTokens, fmtUsd, isKorean, questionWords, rankPages, searchPages, splitQuiz, translateEstimate } from '@/lib/text';
 import type { Pdf } from '@/lib/pdf';
 import { Rich } from '@/components/Rich';
 import { EngineSelect } from '@/components/EngineSelect';
 
-type Tab = 'tr' | 'sum' | 'ask' | 'find' | 'hidden';
+type Tab = 'tr' | 'sum' | 'ask' | 'quiz' | 'find' | 'hidden';
+type QuizItem = { q: string; pages: number[]; sentence: string; answer?: string; err?: string };
 const MAX_SUMMARY_PAGES = 60;
+const MAX_QUIZ = 20;
 const MAX_TRANSLATE_PAGES = 50; // one run; the free engine allows 100 requests per IP per day
 
 function Highlight({ text, q }: { text: string; q: string }) {
@@ -44,6 +46,9 @@ export default function Reader() {
   const [sum, setSum] = useState({ from: 1, to: 1, text: '' });
   const [ask, setAsk] = useState({ q: '', scope: 'book' as 'book' | 'all', text: '' });
   const [askBooks, setAskBooks] = useState<Book[]>([]);
+  const [quizText, setQuizText] = useState('');
+  const [quiz, setQuiz] = useState<QuizItem[]>([]);
+  const [quizAi, setQuizAi] = useState(true);
   const [sel, setSel] = useState('');
   const [explain, setExplain] = useState<{ src: string; text: string } | null>(null);
   const [scale, setScale] = useState(0);
@@ -232,6 +237,44 @@ export default function Reader() {
     });
   }
 
+  /** Quiz: related pages at once (no AI), then the AI's answer with its supporting sentence, 3 questions at a time. */
+  function solveQuiz() {
+    const qs = splitQuiz(quizText).slice(0, MAX_QUIZ);
+    if (!qs.length) return;
+    const texts = book!.pages.map((p) => p.text);
+    const bookKo = isKorean(texts.join(' ').slice(0, 20000));
+    const find = (words: string[]) => {
+      const top = rankPages(texts, words, 3);
+      return { pages: top.map((i) => i + 1), sentence: top.length ? bestSentence(texts[top[0]], words) : '' };
+    };
+    const items: QuizItem[] = qs.map((q) => ({ q, ...find(questionWords(q)) }));
+    setQuiz(items);
+    if (!quizAi) return;
+    const update = (i: number, patch: Partial<QuizItem>) => setQuiz((s) => s.map((x, j) => (j === i ? { ...x, ...patch } : x)));
+    let done = 0, next = 0;
+    const one = async (i: number) => {
+      const words = questionWords(qs[i]);
+      let { pages } = items[i];
+      try {
+        // A Korean question about an English book (or no hit): let the AI give English search words first.
+        if (!pages.length || (!bookKo && !words.some((w) => /[A-Za-z]/.test(w)))) {
+          const f = find([...(await ai('keywords', { question: qs[i] }, onWait)).split(/[,\n]/), ...words]);
+          update(i, f);
+          pages = f.pages;
+        }
+        if (!pages.length) throw new Error('책에서 관련 쪽을 찾지 못했습니다. 책에 나오는 낱말을 넣어 보세요.');
+        const text = pages.map((p) => `[p.${p}]\n${texts[p - 1].slice(0, 3500)}`).join('\n\n');
+        update(i, { answer: await ai('quiz', { question: qs[i], text }, onWait) });
+      } catch (e) {
+        update(i, { err: (e as Error).message });
+      }
+      setBusy(`AI가 답을 찾는 중… ${++done}/${qs.length}`);
+    };
+    return run(`AI가 답을 찾는 중… 0/${qs.length}`, async () => {
+      await Promise.all(Array.from({ length: Math.min(3, qs.length) }, async () => { while (next < qs.length) await one(next++); }));
+    });
+  }
+
   function cite(p: number, k?: number) {
     const target = k ? askBooks[k - 1] : book;
     if (target && target.id !== id) router.push(`/book/${target.id}?p=${p}`);
@@ -306,7 +349,7 @@ export default function Reader() {
         <section className="pane right">
           <div className="row" style={{ marginBottom: 8 }}><EngineSelect /></div>
           <div className="tabs" role="tablist">
-            {([['tr', '해석'], ['sum', '요약'], ['ask', '질문'], ['find', '찾기'], ['hidden', `숨은 글자 ${allHidden.length}`]] as const).map(([t, label]) => (
+            {([['tr', '해석'], ['sum', '요약'], ['ask', '질문'], ['quiz', '퀴즈'], ['find', '찾기'], ['hidden', `숨은 글자 ${allHidden.length}`]] as const).map(([t, label]) => (
               <button key={t} role="tab" aria-selected={tab === t} onClick={() => setTab(t)}>{label}</button>
             ))}
           </div>
@@ -395,6 +438,30 @@ export default function Reader() {
                 </div>
               )}
             </form>
+          )}
+
+          {tab === 'quiz' && (
+            <div className="stack">
+              <form className="stack" onSubmit={(e) => { e.preventDefault(); solveQuiz(); }}>
+                <textarea rows={6} style={{ width: '100%' }} value={quizText} onChange={(e) => setQuizText(e.target.value)} aria-label="퀴즈 문제"
+                  placeholder={'퀴즈 문제를 그대로 붙여 넣으세요. 여러 문제도 됩니다.\n1. Which organelle produces energy?\na) nucleus  b) mitochondria\n2. 기회비용이란?'} />
+                <div className="row">
+                  <label className="row muted"><input type="checkbox" checked={quizAi} onChange={(e) => setQuizAi(e.target.checked)} /> AI가 정답과 근거도 찾기</label>
+                  <button className="primary" disabled={!!busy || !quizText.trim()}>빠르게 찾기</button>
+                </div>
+                <p className="muted">관련 쪽은 AI 없이 바로 보여 주고, AI 정답은 이어서 채워집니다. 문제는 번호(1. 2. …)나 빈 줄로 나누고, 한 번에 {MAX_QUIZ}문제까지. AI 답은 틀릴 수 있으니 [p.N]을 눌러 근거를 꼭 확인하세요.</p>
+              </form>
+              {quiz.map((it, i) => (
+                <section key={i} className="card stack" aria-label={`문제 ${i + 1}`}>
+                  <strong style={{ whiteSpace: 'pre-wrap' }}>{it.q}</strong>
+                  {it.pages.length > 0 ? (
+                    <div className="row"><span className="muted">관련 쪽</span>{it.pages.map((p) => <button key={p} className="link" onClick={() => cite(p)}>p.{p}</button>)}</div>
+                  ) : !it.err && <p className="muted">관련 쪽을 아직 못 찾았습니다.</p>}
+                  {it.sentence && <p className="muted">&ldquo;{it.sentence}&rdquo; <span>(p.{it.pages[0]})</span></p>}
+                  {it.answer ? <Rich text={it.answer} onCite={cite} /> : it.err ? <p className="error">{it.err}</p> : busy && <p className="muted">AI 답 기다리는 중…</p>}
+                </section>
+              ))}
+            </div>
           )}
 
           {tab === 'find' && (

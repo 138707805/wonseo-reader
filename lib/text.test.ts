@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { toParagraphs, inkContrast, hiddenReason, searchPages, rankPages, chunkPages, stripZeroWidth, isKorean, questionWords, edgeRepeats, translateEstimate, fmtTokens, fmtUsd } from './text.ts';
+import { toParagraphs, inkContrast, hiddenReason, searchPages, rankPages, chunkPages, stripZeroWidth, isKorean, questionWords, edgeRepeats, translateEstimate, fmtTokens, fmtUsd, splitQuiz, bestSentence } from './text.ts';
 
 test('toParagraphs splits on big gaps and re-joins hyphens', () => {
   const out = toParagraphs([
@@ -111,4 +111,24 @@ test('translateEstimate: matches the measured page cost and skips Korean or empt
   assert.equal(fmtTokens(9_500), '9,500');
   assert.equal(fmtUsd(0.004), '$0.01 미만');
   assert.equal(fmtUsd(3.456), '$3.46');
+});
+
+test('splitQuiz: numbered questions keep their choices', () => {
+  const q = '1. Which organelle makes energy?\na) nucleus\nb) mitochondria\n2) What is opportunity cost?\nQ3. True or false: cells are alive.';
+  assert.deepEqual(splitQuiz(q), [
+    '1. Which organelle makes energy?\na) nucleus\nb) mitochondria',
+    '2) What is opportunity cost?',
+    'Q3. True or false: cells are alive.',
+  ]);
+  // with blank lines, a block of only choices joins the question above
+  assert.deepEqual(splitQuiz('1. Pick one\n\n① cell\n② atom\n\n2. Next one'), ['1. Pick one\n① cell\n② atom', '2. Next one']);
+  assert.deepEqual(splitQuiz('What is a cell?'), ['What is a cell?']);
+  assert.deepEqual(splitQuiz('세포란?\n(a) 단위\n(b) 원자'), ['세포란?\n(a) 단위\n(b) 원자']);
+});
+
+test('questionWords drops quiz wording; bestSentence picks the matching sentence', () => {
+  assert.deepEqual(questionWords('Which of the following is true about mitochondria?'), ['mitochondria']);
+  const page = 'Cells are small. Mitochondria produce energy for the cell. Plants use light.';
+  assert.equal(bestSentence(page, ['mitochondria', 'energy']), 'Mitochondria produce energy for the cell.');
+  assert.equal(bestSentence(page, ['zzz']), '');
 });

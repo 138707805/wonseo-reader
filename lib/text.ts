@@ -109,10 +109,58 @@ export function isKorean(s: string): boolean {
   return (s.match(/[가-힣]/g)?.length ?? 0) > (s.match(/[A-Za-z]/g)?.length ?? 0);
 }
 
+// Question and quiz wording that says nothing about the topic (it would pull in random pages).
+const STOP = new Set(('the and are was were for with that this which what who whom whose when where why how does did not from into ' +
+  'about according following true false statement statements best describes describe correct incorrect except author passage text ' +
+  'chapter answer question choose select their there these those than then also can will would should most least all none both ' +
+  '다음 중 것은 것을 옳은 옳지 않은 맞는 틀린 아닌 무엇 무엇인가 고르시오 설명 설명으로 내용 내용으로 본문 저자').split(' '));
+
 /** Search words from a question: English words, and Korean words with a trailing particle also tried without it. */
 export function questionWords(q: string): string[] {
-  const words = q.match(/[A-Za-z][A-Za-z-]{2,}|[가-힣]{2,}/g) ?? [];
+  const words = (q.match(/[A-Za-z][A-Za-z-]{2,}|[가-힣]{2,}/g) ?? []).filter((w) => !STOP.has(w.toLowerCase()));
   return words.flatMap((w) => (/^[가-힣]{3,}$/.test(w) ? [w, w.slice(0, -1)] : [w]));
+}
+
+const CHOICE = /^\s*(?:[a-eA-E][.)]|\([a-eA-E1-9]\)|[①-⑨]|[ㄱ-ㅎ][.)])/;
+const QNUM = /^\s*(?:Q\.?\s*|문제\s*)?(\d{1,3})\s*[.)번]/i;
+
+/**
+ * Pasted quiz → one string per question (its choices kept with it).
+ * Blank lines separate questions when there are any (a block of only choices joins the question above);
+ * otherwise a line numbered 1., 2., … in order starts the next question.
+ */
+export function splitQuiz(text: string): string[] {
+  const blocks = text.split(/\n\s*\n/).map((b) => b.trim()).filter(Boolean);
+  if (blocks.length > 1) {
+    const out: string[] = [];
+    for (const b of blocks) {
+      if (out.length && b.split('\n').every((l) => CHOICE.test(l))) out[out.length - 1] += '\n' + b;
+      else out.push(b);
+    }
+    return out;
+  }
+  const out: string[] = [];
+  let next = 0; // the number the next question must carry (0: not numbered yet)
+  for (const line of text.split('\n')) {
+    if (!line.trim()) continue;
+    const n = Number(line.match(QNUM)?.[1] ?? NaN);
+    if (out.length && n === next) { out.push(line.trim()); next++; continue; }
+    if (!out.length) { out.push(line.trim()); next = Number.isNaN(n) ? -1 : n + 1; continue; }
+    out[out.length - 1] += '\n' + line.trim();
+  }
+  return out;
+}
+
+/** The sentence of a page with the most search words in it (for a quick look before opening the page). */
+export function bestSentence(text: string, words: string[]): string {
+  const ws = words.map((w) => w.toLowerCase()).filter((w) => w.length > 1);
+  let best = '', score = 0;
+  for (const s of text.replace(/\s+/g, ' ').split(/(?<=[.!?。])\s+/)) {
+    const l = s.toLowerCase();
+    const sc = ws.reduce((n, w) => n + (l.includes(w) ? 1 : 0), 0);
+    if (sc > score) { best = s; score = sc; }
+  }
+  return best.length > 300 ? best.slice(0, 300) + '…' : best;
 }
 
 export type Hit = { page: number; snippet: string };

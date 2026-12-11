@@ -142,7 +142,8 @@ export default function AdminPage() {
                   </ol>
                 </>
               ) : data.platform.error ? (
-                <p className="error">{data.platform.error}</p>
+                <p className="muted">자동 잔액 확인은 꺼져 있습니다(넣은 키가 Admin 키가 아님). 남은 크레딧은 <a href="https://platform.claude.com/settings/billing" target="_blank" rel="noreferrer">Console 결제 화면</a>에서 보세요. 이 앱이 쓴 금액은 위 &lsquo;이번 달 사용량&rsquo;에 나옵니다.
+                  <br /><small>({data.platform.error})</small></p>
               ) : (() => {
                 const p = data.platform;
                 const left = p.remainingUsd;
@@ -160,7 +161,7 @@ export default function AdminPage() {
                   </>
                 );
               })()}
-              {data.platform.configured && (
+              {data.platform.configured && !data.platform.error && (
                 <form className="row" onSubmit={(e) => { e.preventDefault(); run(() => request('credit', { usd: Number(creditInput) })); }}>
                   <label className="field" style={{ flex: 1 }}>Console의 남은 크레딧($)
                     <input type="number" min={0} max={100000} step={0.01} required value={creditInput} onChange={(e) => setCreditInput(e.target.value)} />

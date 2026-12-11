@@ -10,7 +10,7 @@ export function Rich({ text, onCite }: { text: string; onCite: (page: number, bo
         const cite = part.match(/^\[(?:#(\d+) )?p\.\s?(\d+)\]$/);
         if (cite) {
           return (
-            <button key={i} className="link" onClick={() => onCite(Number(cite[2]), cite[1] ? Number(cite[1]) : undefined)}>
+            <button key={i} type="button" className="link" onClick={() => onCite(Number(cite[2]), cite[1] ? Number(cite[1]) : undefined)}>
               {part}
             </button>
           );
