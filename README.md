@@ -11,7 +11,9 @@
 
 ## 구조
 - 책 파일과 추출한 글자, 해석·요약 기록은 **사용자 브라우저(IndexedDB)에만** 저장. 서버 DB 없음, 로그인 없음.
-- AI는 서버 경로 `/api/ai`만 거침 → Groq API 키가 브라우저로 나가지 않음. 기본 모델 `openai/gpt-oss-120b`(Groq 무료 등급).
+- AI는 서버 경로 `/api/ai`만 거침 → API 키가 브라우저로 나가지 않음. 화면에서 엔진 선택:
+  - **Claude**(기본, 고품질·유료): `claude-opus-5-5`, effort `low`, 거절 시 서버 측 대체 모델(`fallbacks: "default"`). **`APP_PASSWORD`가 있어야만 켜짐**(공개 주소에서 남이 비용을 쓰지 못하게).
+  - **Groq**(무료·한도 있음): `openai/gpt-oss-120b`.
 - 숨은 글자 감지: 쪽을 그려 각 글자 상자 안에 실제로 잉크가 있는지(밝기 차이) 확인 → 색·투명·가림·보이지 않음 모드를 한 번에 잡음.
 
 ## 실행
@@ -19,11 +21,21 @@
 npm ci
 GROQ_API_KEY=... npm run dev
 ```
-환경 변수: `GROQ_API_KEY`(필수, AI 기능), `GROQ_MODEL`(선택).
+환경 변수(Vercel 설정 → Environment Variables):
+
+| 이름 | 설명 |
+|---|---|
+| `ANTHROPIC_API_KEY` | Claude 키 (console.anthropic.com, 이 앱 전용 키 권장) |
+| `APP_PASSWORD` | 접속 비밀번호. 설정하면 AI 기능에 비밀번호가 필요하고, Claude는 이것이 있어야 켜짐 |
+| `GROQ_API_KEY` | 무료 엔진 키 (console.groq.com) |
+| `CLAUDE_MODEL` | 선택. 기본 `claude-opus-5-5` (예: `claude-sonnet-5-5`, `claude-haiku-5-5`) |
+| `GROQ_MODEL` | 선택. 기본 `openai/gpt-oss-120b` |
+
+키는 둘 중 하나만 있어도 동작합니다.
 
 ## 시험
 ```bash
-npm run typecheck && npm test        # 단위 시험
+npm run typecheck && npm test        # 단위 시험(글자 처리 + AI 경로: 비밀번호·엔진 선택, 네트워크는 가짜)
 npm run build && NODE_PATH=$(npm root -g) npm run e2e -- <스크린샷 폴더>   # 브라우저 E2E(AI는 가짜 응답, Playwright 필요)
 ```
 

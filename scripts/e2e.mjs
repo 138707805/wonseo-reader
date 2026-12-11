@@ -65,6 +65,7 @@ try {
   page.setDefaultTimeout(10000);
   const sent = [];
   await page.route('**/api/ai', async (route) => {
+    if (route.request().method() === 'GET') return route.fulfill({ json: { claude: true, groq: true, password: true, claudeModel: 'claude-opus-5-5' } });
     const body = route.request().postDataJSON();
     sent.push(body);
     const replies = {
@@ -101,6 +102,7 @@ try {
   await page.getByRole('button', { name: '1쪽 해석하기' }).click();
   await page.getByText('세포는 생명의 기본 단위입니다.').waitFor();
   const tr = sent.find((b) => b.task === 'translate');
+  assert.equal(tr.engine, undefined, 'no choice yet: server default (Claude)');
   assert.ok(tr.text.includes('Mitochondria') && !tr.text.includes('banana'), 'hidden text never sent to AI');
   if (shots) await page.screenshot({ path: join(shots, '2-reader.png') });
 
@@ -125,12 +127,15 @@ try {
   await page.locator('.original').getByText('Photosynthesis turns light').waitFor();
   assert.equal(await page.locator('.original mark').count(), 1);
 
+  // Switch to the free engine; later requests carry it.
+  await page.getByLabel('AI 엔진').selectOption('groq');
   // Range summary with clickable citation.
   await page.getByRole('tab', { name: '요약' }).click();
   await page.getByLabel('시작 쪽').fill('1');
   await page.getByLabel('끝 쪽').fill('2');
   await page.getByRole('button', { name: '범위 요약' }).click();
   await page.getByRole('button', { name: '[p.1]' }).click();
+  assert.equal(sent.find((b) => b.task === 'summarize').engine, 'groq');
   await page.locator('.original').getByText('Cells are the basic unit of life.').waitFor();
 
   // Question across all books; citation opens the other book.

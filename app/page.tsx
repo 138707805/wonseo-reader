@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { all, deleteBook, put, type Book } from '@/lib/db';
 import { searchPages, type Hit } from '@/lib/text';
+import { EngineSelect } from '@/components/EngineSelect';
 
 type Job = { name: string; done: number; total: number; error?: string };
 
@@ -57,7 +58,10 @@ export default function Library() {
 
   return (
     <main className="wrap stack">
-      <h1 style={{ margin: 0 }}>원서 읽기 도우미</h1>
+      <div className="row">
+        <h1 style={{ margin: 0 }}>원서 읽기 도우미</h1>
+        <span style={{ marginLeft: 'auto' }}><EngineSelect /></span>
+      </div>
       <p className="muted">
         PDF 원서를 여러 권 넣어 두고 한국어 해석·요약·질문·찾기로 공부하세요. 책은 이 기기의 브라우저에만 저장되고,
         AI 기능을 쓸 때만 해당 부분의 글자가 AI로 보내집니다.

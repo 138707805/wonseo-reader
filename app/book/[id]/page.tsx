@@ -7,6 +7,7 @@ import { ai } from '@/lib/ai';
 import { chunkPages, rankPages, searchPages } from '@/lib/text';
 import type { Pdf } from '@/lib/pdf';
 import { Rich } from '@/components/Rich';
+import { EngineSelect } from '@/components/EngineSelect';
 
 type Tab = 'tr' | 'sum' | 'ask' | 'find' | 'hidden';
 const MAX_SUMMARY_PAGES = 60;
@@ -246,6 +247,7 @@ export default function Reader() {
         </section>
 
         <section className="pane right">
+          <div className="row" style={{ marginBottom: 8 }}><EngineSelect /></div>
           <div className="tabs" role="tablist">
             {([['tr', '해석'], ['sum', '요약'], ['ask', '질문'], ['find', '찾기'], ['hidden', `숨은 글자 ${allHidden.length}`]] as const).map(([t, label]) => (
               <button key={t} role="tab" aria-selected={tab === t} onClick={() => setTab(t)}>{label}</button>
