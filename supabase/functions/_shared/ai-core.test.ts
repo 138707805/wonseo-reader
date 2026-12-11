@@ -300,3 +300,21 @@ test('platform cost: org spend this month and since the entered balance, summed 
   got = await (await handle(adminReq({ action: 'get' }, 'tok-admin'), deps())).json();
   assert.match(got.platform.error, /Admin 키/);
 });
+
+test('translation with stray Japanese or Chinese characters is retried once, and the cleaner reply kept', async () => {
+  env = { ANTHROPIC_API_KEY: 'k', GROQ_API_KEY: 'g', CLAUDE_ENABLED: '"TRUE"' };
+  saved = { translateModel: 'claude-haiku-5-5' };
+  const replies = ['위계질서には 이유가 있다.', '위계질서에는 이유가 있다.'];
+  globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+    sent.push({ url: String(url), body: JSON.parse(String(init?.body)), headers: new Headers(init?.headers) });
+    return new Response(JSON.stringify(claudeReply(replies.shift()!, 1000, 1000)), { headers: { 'content-type': 'application/json' } });
+  }) as typeof fetch;
+  const r = await (await handle(req({ task: 'translate', text: 'Hierarchies exist for good reasons.' }), deps())).json();
+  assert.equal(r.text, '위계질서에는 이유가 있다.');
+  assert.equal(sent.length, 2);
+  assert.ok(Math.abs(usage('*', 'claude')!.cost_usd - 2 * (1000 * 0.1 + 1000 * 0.5) / 1e6) < 1e-12, 'both calls are paid for');
+  // Characters the book itself contains are fine: no retry.
+  sent = []; replies.push('「漢字」는 한자다.');
+  await handle(req({ task: 'translate', text: 'The word 「漢字」 means Chinese characters.' }), deps());
+  assert.equal(sent.length, 1);
+});

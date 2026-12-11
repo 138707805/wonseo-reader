@@ -192,7 +192,12 @@ export async function handle(req: Request, deps: Deps): Promise<Response> {
   if (body?.engine !== 'groq' && claudeOn(deps.env)) {
     const model = task === 'translate' ? cfg.translateModel : DEFAULT_MODEL;
     if (claudeLeft(s, cfg) >= expectedCost(task, user.length + system.length, model)) {
-      const r = await claude(deps, model, system, user);
+      let r = await claude(deps, model, system, user);
+      // Haiku now and then slips a Japanese or Chinese word into the Korean; one retry is cheap and usually clean.
+      if (task === 'translate' && r.text && foreign(r.text, user) > 0) {
+        const again = await claude(deps, model, system, user);
+        r = { ...(again.text !== null && foreign(again.text, user) < foreign(r.text, user) ? again : r), cost: r.cost + again.cost };
+      }
       if (r.cost > 0) await deps.store.add([{ period: month, who: ip }, { period: month, who: '*' }], 'claude', r.cost).catch(() => {});
       if (r.text !== null) return json({ text: r.text, engine: 'claude' });
       notice = r.notice;
@@ -244,6 +249,9 @@ async function claude(deps: Deps, model: Model, system: string, user: string): P
     throw e;
   }
 }
+
+/** Kana and CJK ideographs in a reply that the source text does not have. */
+const foreign = (out: string, src: string) => (out.match(/[\u3040-\u30ff\u3400-\u9fff]/g) ?? []).filter((c) => !src.includes(c)).length;
 
 const sha256 = async (t: string) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(t)))].map((b) => b.toString(16).padStart(2, '0')).join('');
 const newLinkKey = () => 'wa_' + btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
