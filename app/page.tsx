@@ -1,12 +1,15 @@
 'use client';
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
-import { all, deleteBook, put, type Book } from '@/lib/db';
+import { all, deleteBook, get, keys, put, type Book } from '@/lib/db';
+import { saveFile } from '@/lib/save';
 import { fmtTokens, fmtUsd, needsOcr, searchPages, translateEstimate, type Hit } from '@/lib/text';
 import { EngineSelect } from '@/components/EngineSelect';
 import { getStatus, type Price } from '@/lib/ai';
 
-type Job = { name: string; done: number; total: number; error?: string; same?: Book };
+type Job = { name: string; done: number; total: number; error?: string; same?: Book; attached?: boolean };
+
+const makeBackupText = () => import('@/lib/backup').then((m) => m.makeBackup());
 
 export default function Library() {
   const [books, setBooks] = useState<Book[] | null>(null);
@@ -14,9 +17,14 @@ export default function Library() {
   const [query, setQuery] = useState('');
   const [over, setOver] = useState(false);
   const [price, setPrice] = useState<Price>();
+  const [withFile, setWithFile] = useState<Set<string>>(new Set());
+  const [backupMsg, setBackupMsg] = useState<{ text: string; error?: boolean } | null>(null);
   useEffect(() => { getStatus().then((s) => setPrice(s.translatePrice)); }, []);
 
-  const reload = () => all<Book>('books').then((bs) => setBooks(bs.sort((a, b) => b.addedAt - a.addedAt)));
+  const reload = () => Promise.all([all<Book>('books'), keys('files')]).then(([bs, fs]) => {
+    setBooks(bs.sort((a, b) => b.addedAt - a.addedAt));
+    setWithFile(new Set(fs.map(String)));
+  });
   useEffect(() => {
     reload();
     navigator.storage?.persist?.(); // ask the browser not to evict saved books
@@ -42,7 +50,14 @@ export default function Library() {
           if (!/\.pdf$/i.test(file.name) && file.type !== 'application/pdf') throw new Error('PDF나 한글(HWP·HWPX) 파일만 넣을 수 있습니다.');
           const { openPdf, readPages } = await import('@/lib/pdf');
           const pdf = await openPdf(await file.arrayBuffer());
-          if (same(pdf.numPages)) { await pdf.loadingTask.destroy(); update({ same: same(pdf.numPages) }); continue; }
+          const s = same(pdf.numPages);
+          if (s) {
+            await pdf.loadingTask.destroy();
+            const attach = !(await get('files', s.id)); // a book brought by a backup file gets its PDF now
+            if (attach) { await put('files', s.id, file); await reload(); }
+            update({ same: s, attached: attach });
+            continue;
+          }
           update({ total: pdf.numPages });
           const pages = await readPages(pdf, (done) => update({ done }));
           await put('files', id, file);
@@ -97,7 +112,7 @@ export default function Library() {
 
       {jobs.map((j) => (
         <div key={j.name} className="card" role="status">
-          {j.name}: {j.same ? <>이미 서재에 있는 책이라 새로 넣지 않았습니다. 해석한 기록은 그 책에 그대로 있습니다. <Link href={`/book/${j.same.id}`}>그 책 열기</Link></>
+          {j.name}: {j.same ? <>{j.attached ? '백업에서 가져온 책에 이 파일을 붙였습니다. 이제 원본 쪽 보기도 됩니다.' : '이미 서재에 있는 책이라 새로 넣지 않았습니다. 해석한 기록은 그 책에 그대로 있습니다.'} <Link href={`/book/${j.same.id}`}>그 책 열기</Link></>
             : j.error ? <span className="error">{j.error}</span> : j.total ? `읽는 중 ${j.done}/${j.total}장 (숨은 글자 검사 포함)` : '여는 중…'}
           {(j.error || j.same) && <button className="link" style={{ marginLeft: 8 }} onClick={() => setJobs((js) => js.filter((x) => x.name !== j.name))}>닫기</button>}
         </div>
@@ -145,6 +160,7 @@ export default function Library() {
                 )}
                 <div className="row" style={{ marginTop: 8 }}>
                   {hidden > 0 && <span className="badge danger">숨은 글자 {hidden}곳</span>}
+                  {b.kind !== 'hwp' && !withFile.has(b.id) && <span className="badge" title="백업에서 가져온 책: 글자·해석·메모는 있고 원본 쪽 그림은 없음">원본 PDF 없음 · 같은 파일을 넣으면 붙음</span>}
                   {scanned > 0 && <span className="badge" title="책을 열면 이 기기에서 그림 속 글자를 읽습니다(무료, 파일은 올리지 않음)">스캔본: 글자 읽기 전 {scanned}장 · 열면 자동으로 읽음</span>}
                   <button className="link" style={{ marginLeft: 'auto' }} onClick={() => remove(b)}>지우기</button>
                 </div>
@@ -153,6 +169,37 @@ export default function Library() {
           })}
         </section>
       )}
+      <section className="card stack" aria-label="다른 기기로 옮기기">
+        <h2 style={{ fontSize: '1rem', margin: 0 }}>다른 기기로 옮기기 (백업 파일)</h2>
+        <p className="muted">
+          책의 글자, 해석, 용어집, 서지 정보, 형광펜·메모, 단어장, 요약을 한 파일로 저장합니다. PDF 파일은 넣지 않습니다(용량·저작권).
+          다른 기기에서 &lsquo;불러오기&rsquo;를 하면 바로 읽고 해석을 볼 수 있고, 같은 PDF를 넣으면 원본 쪽 보기도 됩니다. 이미 있는 책은 기록만 합칩니다.
+        </p>
+        <div className="row">
+          <button disabled={!books?.length} onClick={async () => {
+            const text = await makeBackupText();
+            saveFile(`원서읽기 백업 ${new Date().toISOString().slice(0, 10)}.json`, text, 'application/json');
+            setBackupMsg({ text: `백업 파일을 만들었습니다 (${(text.length / 1048576).toFixed(1)}MB). 다른 기기로 보내 '백업 불러오기'로 넣으세요.` });
+          }}>백업 파일 만들기</button>
+          <label className="button-like">
+            백업 불러오기
+            <input type="file" accept="application/json,.json" className="visually-hidden" aria-label="백업 불러오기" onChange={async (e) => {
+              const f = e.target.files?.[0];
+              e.target.value = '';
+              if (!f) return;
+              try {
+                const { importBackup } = await import('@/lib/backup');
+                const r = await importBackup(await f.text());
+                setBackupMsg({ text: `불러왔습니다: 새 책 ${r.added}권${r.merged ? `, 이미 있던 책 ${r.merged}권은 기록을 합침` : ''}.` });
+                reload();
+              } catch (err) {
+                setBackupMsg({ text: (err as Error).name === 'QuotaExceededError' ? '기기 저장 공간이 부족합니다.' : (err as Error).message, error: true });
+              }
+            }} />
+          </label>
+        </div>
+        {backupMsg && <p role={backupMsg.error ? 'alert' : 'status'} className={backupMsg.error ? 'error' : undefined}>{backupMsg.text}</p>}
+      </section>
       <footer className="muted" style={{ marginTop: 24, fontSize: 13 }}><Link href="/admin">관리자</Link></footer>
     </main>
   );

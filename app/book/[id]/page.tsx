@@ -82,6 +82,7 @@ export default function Reader() {
   const [sel, setSel] = useState('');
   const [explain, setExplain] = useState<{ src: string; text: string } | null>(null);
   const [scale, setScale] = useState(0);
+  const [noFile, setNoFile] = useState(false); // a book brought by a backup file, before its PDF is added
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const imgWrapRef = useRef<HTMLDivElement>(null);
   const textRef = useRef<HTMLDivElement>(null);
@@ -126,6 +127,7 @@ export default function Reader() {
       setPair(localStorage.getItem('pairView') !== '0');
       setAuto(localStorage.getItem('autoTranslate') === '1');
       const file = b.kind === 'hwp' ? undefined : await get<Blob>('files', id);
+      setNoFile(b.kind !== 'hwp' && !file);
       if (file) {
         const { openPdf } = await import('@/lib/pdf');
         doc = await openPdf(await file.arrayBuffer());
@@ -499,7 +501,9 @@ export default function Reader() {
 
       <div className="reader" data-pane={pane}>
         <section className="pane left">
-          {hwp ? (
+          {noFile ? (
+            <p className="muted">백업에서 가져온 책이라 원본 PDF가 이 기기에 없습니다. 글자·해석·메모는 그대로 쓸 수 있고, 서재에 같은 PDF 파일을 넣으면 원본 쪽 보기도 됩니다.</p>
+          ) : hwp ? (
             <p className="muted">한글 문서는 글자로만 보여 줍니다. 쪽 나눔은 한글에 마지막으로 저장된 배치를 따르므로 한글 화면과 조금 다를 수 있습니다.</p>
           ) : (
             <div className="tabs">
@@ -507,7 +511,7 @@ export default function Reader() {
               <button aria-selected={view === 'image'} onClick={() => setView('image')}>원본 쪽 보기</button>
             </div>
           )}
-          {view === 'text' || hwp ? (
+          {view === 'text' || hwp || noFile ? (
             <div ref={textRef} className="original" lang={korean ? 'ko' : 'en'}>
               {cur.ocr && paras.length > 0 && <p className="muted" lang="ko">스캔한 쪽이라 그림에서 읽은 글자입니다. 틀린 글자가 있을 수 있으니 중요한 곳은 &lsquo;원본 쪽 보기&rsquo;로 확인하세요.</p>}
               {paras.length ? paras.map((p, i) => <p key={i}><Highlight text={p} q={tab === 'find' ? query : ''} marks={marks} /></p>) : (

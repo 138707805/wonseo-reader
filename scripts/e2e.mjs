@@ -129,7 +129,7 @@ try {
 
   await page.goto(base);
   await page.getByText('아직 서재가 비어 있습니다.').waitFor(); // hydrated
-  await page.locator('input[type=file]').setInputFiles([bookA, bookB]);
+  await page.locator('input[type=file][accept*=pdf]').setInputFiles([bookA, bookB]);
   await page.getByText('Economics 101', { exact: true }).waitFor({ timeout: 60000 });
   await page.getByText('Biology Basics', { exact: true }).waitFor();
   await page.getByText('숨은 글자 3곳').waitFor();
@@ -381,7 +381,7 @@ try {
   // 한글 files: HWP and HWPX with white / tiny text (tests/fixtures).
   await page.getByRole('link', { name: '← 서재' }).click();
   await page.getByText('Economics 101', { exact: true }).waitFor();
-  await page.locator('input[type=file]').setInputFiles(['tests/fixtures/hidden.hwp', 'tests/fixtures/hidden.hwpx']);
+  await page.locator('input[type=file][accept*=pdf]').setInputFiles(['tests/fixtures/hidden.hwp', 'tests/fixtures/hidden.hwpx']);
   await page.getByRole('link', { name: 'hidden', exact: true }).nth(1).waitFor({ timeout: 30000 }); // both files read
   assert.equal(await page.getByRole('link', { name: 'hidden', exact: true }).count(), 2);
   assert.equal(await page.getByText('숨은 글자 2곳').count(), 2);
@@ -410,12 +410,12 @@ try {
   await page.getByText('Economics 101', { exact: true }).waitFor();
 
   // A password-protected PDF gets a clear message.
-  await page.locator('input[type=file]').setInputFiles('tests/fixtures/locked.pdf');
+  await page.locator('input[type=file][accept*=pdf]').setInputFiles('tests/fixtures/locked.pdf');
   await page.getByText(/암호가 걸린 PDF입니다/).waitFor();
 
   // Scanned PDF (page images only): read on this device by OCR (English, Korean, two columns, upside down),
   // then usable for search and quiz, and kept for the next visit.
-  await page.locator('input[type=file]').setInputFiles('tests/fixtures/scanned.pdf');
+  await page.locator('input[type=file][accept*=pdf]').setInputFiles('tests/fixtures/scanned.pdf');
   await page.getByText('스캔본: 글자 읽기 전 5장').waitFor({ timeout: 30000 });
   await page.getByRole('link', { name: 'scanned', exact: true }).click();
   await page.getByText(/스캔본 글자 읽는 중/).waitFor();
@@ -449,7 +449,7 @@ try {
   await page.getByText('Economics 101', { exact: true }).waitFor();
   assert.equal(await page.getByText(/스캔본: 글자 읽기 전/).count(), 0);
   // A page stored row by row across two columns reads column by column; range translation skips copyright and reference pages.
-  await page.locator('input[type=file]').setInputFiles(bookD);
+  await page.locator('input[type=file][accept*=pdf]').setInputFiles(bookD);
   await page.getByRole('link', { name: 'Two Columns' }).click();
   assert.match(await page.locator('.original').innerText({ timeout: 30000 }), /^Left column sentence one begins the first argument[\s\S]*The left column ends its paragraph now\.\s+Right column opens a different topic[\s\S]*also ends its paragraph\./);
   await page.getByLabel('해석 시작 장').fill('1');
@@ -464,7 +464,7 @@ try {
   await page.getByRole('link', { name: '← 서재' }).click();
 
   // The same file again opens the copy that has its translations instead of adding an empty duplicate.
-  await page.locator('input[type=file]').setInputFiles(bookA);
+  await page.locator('input[type=file][accept*=pdf]').setInputFiles(bookA);
   await page.getByText(/이미 서재에 있는 책이라 새로 넣지 않았습니다/).waitFor({ timeout: 30000 });
   assert.equal(await page.getByRole('link', { name: 'Biology Basics' }).count(), 1, 'no duplicate book');
   await page.getByRole('link', { name: '그 책 열기' }).click();
@@ -497,6 +497,51 @@ try {
   await page.locator('.original').getByText('Cells are the basic unit of life.').waitFor();
   await page.getByRole('link', { name: '← 서재' }).click();
 
+  // Backup to another device: no PDF inside; the other browser reads translations and notes at once, gets page images back when
+  // the same PDF is added, and a second import merges instead of duplicating.
+  const bk = page.waitForEvent('download');
+  await page.getByRole('button', { name: '백업 파일 만들기' }).click();
+  const bkPath = await (await bk).path();
+  const backupText = readFileSync(bkPath, 'utf8');
+  const backup = JSON.parse(backupText);
+  const bioKeys = backup.books.find((x) => x.book.title === 'Biology Basics').cache.map(([k]) => k);
+  for (const k of ['tr:1', 'tr:2', 'glossary', 'meta', 'notes', 'vocab', 'compare']) assert.ok(bioKeys.includes(k), `backup has ${k}`);
+  assert.ok(!backupText.includes('%PDF'), 'no PDF inside the backup');
+  const other = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  const otherAi = [];
+  await other.route('**/functions/v1/wonseo-ai', (route) => {
+    if (route.request().method() !== 'GET') otherAi.push(route.request().postDataJSON());
+    return route.fulfill({ json: { claude: true, groq: true, claudeLeftUsd: 0.5, groqLeft: 100 } });
+  });
+  const p2 = await other.newPage();
+  p2.setDefaultTimeout(10000);
+  await p2.goto(base);
+  await p2.getByText('아직 서재가 비어 있습니다.').waitFor();
+  await p2.getByLabel('백업 불러오기').setInputFiles(bkPath);
+  await p2.getByText(`불러왔습니다: 새 책 ${backup.books.length}권.`).waitFor();
+  const bioCard = p2.locator('article').filter({ hasText: 'Biology Basics' });
+  await bioCard.getByText(/원본 PDF 없음/).waitFor();
+  await p2.getByRole('link', { name: 'Biology Basics' }).click();
+  await p2.getByText('세포는 생명의 기본 단위입니다.').first().waitFor();
+  await p2.locator('.original mark.hl').waitFor();
+  await p2.getByText('백업에서 가져온 책이라 원본 PDF가 이 기기에 없습니다').waitFor();
+  assert.equal(await p2.getByRole('button', { name: '원본 쪽 보기' }).count(), 0);
+  await p2.getByRole('tab', { name: '메모' }).click();
+  assert.equal(await p2.getByLabel('1장 메모').inputValue(), '세포의 발전소');
+  await p2.getByRole('link', { name: '← 서재' }).click();
+  await p2.getByLabel('백업 불러오기').setInputFiles(bkPath);
+  await p2.getByText(`불러왔습니다: 새 책 0권, 이미 있던 책 ${backup.books.length}권은 기록을 합침.`).waitFor();
+  assert.equal(await p2.getByRole('link', { name: 'Biology Basics' }).count(), 1, 'no duplicate on a second import');
+  await p2.locator('input[type=file][accept*=pdf]').setInputFiles(bookA);
+  await p2.getByText('백업에서 가져온 책에 이 파일을 붙였습니다').waitFor({ timeout: 30000 });
+  assert.equal(await bioCard.getByText(/원본 PDF 없음/).count(), 0);
+  await p2.getByRole('link', { name: '그 책 열기' }).click();
+  await p2.getByRole('button', { name: '원본 쪽 보기' }).click();
+  await p2.locator('.page-img canvas').waitFor();
+  assert.equal(otherAi.length, 0, 'the other device sent nothing to the AI');
+  if (shots) await p2.screenshot({ path: join(shots, '5c-other-device.png') });
+  await other.close();
+
   // A tab left open after a deploy says a newer version is live.
   await page.route('**/version.txt', (route) => route.fulfill({ body: 'newer-build' }));
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
@@ -504,7 +549,7 @@ try {
   await page.unroute('**/version.txt');
 
   // Printed page numbers: the file's own count (장) and the number printed in the book (쪽) are separate.
-  await page.locator('input[type=file]').setInputFiles(bookC);
+  await page.locator('input[type=file][accept*=pdf]').setInputFiles(bookC);
   await page.getByRole('link', { name: 'Printed Reader' }).click();
   await page.locator('.original').getByText('A Short Biology Reader').waitFor();
   const valueIs = (label, v) => page.waitForFunction(([l, v]) => document.querySelector(`input[aria-label="${l}"]`)?.value === v, [label, v], { timeout: 5000 });

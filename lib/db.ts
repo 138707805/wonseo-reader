@@ -46,3 +46,14 @@ export async function deleteBook(id: string) {
   const range = IDBKeyRange.bound(`${id}:`, `${id}:￿`);
   await run('cache', 'readwrite', (s) => s.delete(range));
 }
+
+/** Everything cached for one book (translations, glossary, notes, …) as [key, value] pairs. */
+export async function cacheEntries(id: string): Promise<[string, unknown][]> {
+  const range = IDBKeyRange.bound(`${id}:`, `${id}:￿`);
+  const [keys, values] = await Promise.all([
+    run<IDBValidKey[]>('cache', 'readonly', (s) => s.getAllKeys(range)),
+    run<unknown[]>('cache', 'readonly', (s) => s.getAll(range)),
+  ]);
+  return keys.map((k, i) => [String(k), values[i]]);
+}
+export const keys = (store: Store) => run<IDBValidKey[]>(store, 'readonly', (s) => s.getAllKeys());
