@@ -6,7 +6,7 @@ import { fmtTokens, fmtUsd, needsOcr, searchPages, translateEstimate, type Hit }
 import { EngineSelect } from '@/components/EngineSelect';
 import { getStatus, type Price } from '@/lib/ai';
 
-type Job = { name: string; done: number; total: number; error?: string };
+type Job = { name: string; done: number; total: number; error?: string; same?: Book };
 
 export default function Library() {
   const [books, setBooks] = useState<Book[] | null>(null);
@@ -28,20 +28,25 @@ export default function Library() {
       const update = (patch: Partial<Job>) => { Object.assign(job, patch); setJobs((js) => js.map((j) => (j.name === job.name ? { ...job } : j))); };
       setJobs((js) => [...js, { ...job }]);
       try {
+        // The same file again must open the copy that holds its translations, not start an empty one.
+        const have = (await all<Book>('books')).filter((b) => b.fileName === file.name && (b.size ?? file.size) === file.size);
+        const same = (n: number) => have.find((b) => b.pageCount === n);
         const id = crypto.randomUUID();
         const title = file.name.replace(/\.(pdf|hwpx?)$/i, '');
         if (/\.hwpx?$/i.test(file.name)) {
           const { readHangul } = await import('@/lib/hwp');
           const pages = await readHangul(await file.arrayBuffer());
-          await put('books', id, { id, title, fileName: file.name, addedAt: Date.now(), pageCount: pages.length, pages, kind: 'hwp' } satisfies Book);
+          if (same(pages.length)) { update({ same: same(pages.length) }); continue; }
+          await put('books', id, { id, title, fileName: file.name, addedAt: Date.now(), pageCount: pages.length, pages, kind: 'hwp', size: file.size } satisfies Book);
         } else {
           if (!/\.pdf$/i.test(file.name) && file.type !== 'application/pdf') throw new Error('PDF나 한글(HWP·HWPX) 파일만 넣을 수 있습니다.');
           const { openPdf, readPages } = await import('@/lib/pdf');
           const pdf = await openPdf(await file.arrayBuffer());
+          if (same(pdf.numPages)) { await pdf.loadingTask.destroy(); update({ same: same(pdf.numPages) }); continue; }
           update({ total: pdf.numPages });
           const pages = await readPages(pdf, (done) => update({ done }));
           await put('files', id, file);
-          await put('books', id, { id, title, fileName: file.name, addedAt: Date.now(), pageCount: pdf.numPages, pages, kind: 'pdf' } satisfies Book);
+          await put('books', id, { id, title, fileName: file.name, addedAt: Date.now(), pageCount: pdf.numPages, pages, kind: 'pdf', size: file.size } satisfies Book);
           await pdf.loadingTask.destroy();
         }
         setJobs((js) => js.filter((j) => j.name !== file.name));
@@ -92,8 +97,9 @@ export default function Library() {
 
       {jobs.map((j) => (
         <div key={j.name} className="card" role="status">
-          {j.name}: {j.error ? <span className="error">{j.error}</span> : j.total ? `읽는 중 ${j.done}/${j.total}장 (숨은 글자 검사 포함)` : '여는 중…'}
-          {j.error && <button className="link" style={{ marginLeft: 8 }} onClick={() => setJobs((js) => js.filter((x) => x.name !== j.name))}>닫기</button>}
+          {j.name}: {j.same ? <>이미 서재에 있는 책이라 새로 넣지 않았습니다. 해석한 기록은 그 책에 그대로 있습니다. <Link href={`/book/${j.same.id}`}>그 책 열기</Link></>
+            : j.error ? <span className="error">{j.error}</span> : j.total ? `읽는 중 ${j.done}/${j.total}장 (숨은 글자 검사 포함)` : '여는 중…'}
+          {(j.error || j.same) && <button className="link" style={{ marginLeft: 8 }} onClick={() => setJobs((js) => js.filter((x) => x.name !== j.name))}>닫기</button>}
         </div>
       ))}
 

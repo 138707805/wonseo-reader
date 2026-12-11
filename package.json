@@ -3,8 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "predev": "node scripts/copy-ocr.mjs",
-    "prebuild": "node scripts/copy-ocr.mjs",
+    "predev": "node scripts/copy-ocr.mjs && node scripts/version.mjs",
+    "prebuild": "node scripts/copy-ocr.mjs && node scripts/version.mjs",
     "dev": "next dev",
     "build": "next build",
     "start": "next start",

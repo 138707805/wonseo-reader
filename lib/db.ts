@@ -8,6 +8,7 @@ export type Book = {
   id: string; title: string; fileName: string; addedAt: number;
   pageCount: number; pages: Page[];
   kind?: 'pdf' | 'hwp'; // missing on books saved before 한글 support: PDF
+  size?: number; // file bytes; missing on books saved before re-adding was checked
 };
 
 type Store = 'books' | 'files' | 'cache';

@@ -309,6 +309,20 @@ try {
   await page.getByRole('link', { name: '← 서재' }).click();
   await page.getByText('Economics 101', { exact: true }).waitFor();
   assert.equal(await page.getByText(/스캔본: 글자 읽기 전/).count(), 0);
+  // The same file again opens the copy that has its translations instead of adding an empty duplicate.
+  await page.locator('input[type=file]').setInputFiles(bookA);
+  await page.getByText(/이미 서재에 있는 책이라 새로 넣지 않았습니다/).waitFor({ timeout: 30000 });
+  assert.equal(await page.getByRole('link', { name: 'Biology Basics' }).count(), 1, 'no duplicate book');
+  await page.getByRole('link', { name: '그 책 열기' }).click();
+  await page.getByText('해석한 장 2/2').or(page.getByRole('button', { name: '다시 해석' })).first().waitFor(); // its translations are there
+  await page.getByRole('link', { name: '← 서재' }).click();
+
+  // A tab left open after a deploy says a newer version is live.
+  await page.route('**/version.txt', (route) => route.fulfill({ body: 'newer-build' }));
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await page.getByText(/새 버전이 나왔습니다/).waitFor();
+  await page.unroute('**/version.txt');
+
   // Printed page numbers: the file's own count (장) and the number printed in the book (쪽) are separate.
   await page.locator('input[type=file]').setInputFiles(bookC);
   await page.getByRole('link', { name: 'Printed Reader' }).click();
