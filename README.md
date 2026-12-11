@@ -11,36 +11,38 @@
 
 ## 구조
 - 책 파일과 추출한 글자, 해석·요약 기록은 **사용자 브라우저(IndexedDB)에만** 저장. 서버 DB 없음, 로그인 없음.
-- AI는 서버 경로 `/api/ai`만 거침 → API 키가 브라우저로 나가지 않음. 화면에서 엔진 선택:
-  - **Claude**(기본, 고품질·유료): `claude-opus-5-5`, effort `low`, 거절 시 서버 측 대체 모델(`fallbacks: "default"`). **`APP_PASSWORD`가 있어야만 켜짐**(공개 주소에서 남이 비용을 쓰지 못하게).
-  - **Groq**(무료·한도 있음): `openai/gpt-oss-120b`.
+- 웹(Vercel)은 정적 화면만. AI는 **Supabase Edge 함수 `wonseo-ai`**(missile-watch-ai와 같은 Supabase 프로젝트)가 처리 →
+  그 프로젝트의 서버 비밀값 `GROQ_API_KEY`·`ANTHROPIC_API_KEY`·`CLAUDE_ENABLED`를 그대로 씀. 키는 브라우저로 나가지 않음.
+- 엔진: **Claude Opus 5.5**(기본, effort low, 거절 시 서버 측 대체 모델) / **Groq gpt-oss-120b**(무료).
+  `CLAUDE_ENABLED`가 true가 아니면 Claude는 꺼짐(다른 앱과 같은 비상 스위치).
+- **공개(비밀번호 없음) + 사용 한도** (`supabase/functions/_shared/ai-core.ts`의 `LIMITS`):
+
+  | 엔진 | IP당 | 앱 전체 |
+  |---|---|---|
+  | Claude (유료) | 월 $0.50 | 월 $5 |
+  | Groq (무료) | 하루 100회 · 월 1,000회 | Groq 무료 한도 |
+
+  Claude 한도는 다음 호출의 최악 비용으로 미리 검사. 한도 초과·Claude 오류·거절이면 Groq로 자동 처리하고 화면에 알림.
+  사용량은 표 `wonseo_usage`(IP는 SHA-256 해시 앞 16자만, `cf-connecting-ip` 기준)에 기록.
 - 숨은 글자 감지: 쪽을 그려 각 글자 상자 안에 실제로 잉크가 있는지(밝기 차이) 확인 → 색·투명·가림·보이지 않음 모드를 한 번에 잡음.
 
-## 실행
+## 실행·배포
 ```bash
 npm ci
-GROQ_API_KEY=... npm run dev
+npm run dev                 # 화면 (AI는 운영 Edge 함수를 부름; 다른 주소는 NEXT_PUBLIC_AI_URL)
+npm run deploy:edge         # Edge 함수 배포 (공식 Supabase CLI, SUPABASE_ACCESS_TOKEN 또는 세션 프록시)
 ```
-환경 변수(Vercel 설정 → Environment Variables):
-
-| 이름 | 설명 |
-|---|---|
-| `ANTHROPIC_API_KEY` | Claude 키 (console.anthropic.com, 이 앱 전용 키 권장) |
-| `APP_PASSWORD` | 접속 비밀번호. 설정하면 AI 기능에 비밀번호가 필요하고, Claude는 이것이 있어야 켜짐 |
-| `GROQ_API_KEY` | 무료 엔진 키 (console.groq.com) |
-| `CLAUDE_MODEL` | 선택. 기본 `claude-opus-5-5` (예: `claude-sonnet-5-5`, `claude-haiku-5-5`) |
-| `GROQ_MODEL` | 선택. 기본 `openai/gpt-oss-120b` |
-
-키는 둘 중 하나만 있어도 동작합니다.
+DB 표는 `supabase/migrations/`(이미 적용됨). 웹은 GitHub `main` 푸시 → Vercel 자동 배포.
 
 ## 시험
 ```bash
-npm run typecheck && npm test        # 단위 시험(글자 처리 + AI 경로: 비밀번호·엔진 선택, 네트워크는 가짜)
+npm run typecheck && npm test        # 단위 시험(글자 처리 + AI 한도·엔진 전환, 네트워크는 가짜)
 npm run build && NODE_PATH=$(npm root -g) npm run e2e -- <스크린샷 폴더>   # 브라우저 E2E(AI는 가짜 응답, Playwright 필요)
 ```
 
 ## 한계
 - PDF만 지원(EPUB 미지원). 스캔본(글자 없는 쪽)은 OCR 미지원 — 원본 쪽 보기만 가능.
 - 그림 아래에 숨긴 글자는 놓칠 수 있음. 보이는 글자와 같은 자리에 겹친 숨은 글자도 놓칠 수 있음.
-- Groq 무료 등급은 분당·하루 사용량 한도가 있음(한도에 걸리면 기다렸다가 자동 재시도).
+- Groq 무료 등급은 분당·하루 사용량 한도가 있음(잠깐 막히면 기다렸다가 자동 재시도).
+- 한도는 IP 기준: 같은 와이파이를 쓰는 사람들은 한도를 나눠 씀. 동시에 많이 보내면 한도를 한두 번 넘을 수 있음.
 - 다른 기기와 서재가 동기화되지 않음(브라우저마다 따로 저장).
