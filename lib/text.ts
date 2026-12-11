@@ -104,16 +104,79 @@ export function hiddenReason(
   return null;
 }
 
-type OcrLine = { text: string; confidence: number; bbox: { x0: number; y1: number; x1: number }; rowAttributes: { rowHeight: number; descenders: number } };
+type OcrLine = { text: string; confidence: number; bbox: { x0: number; y0: number; y1: number; x1: number }; rowAttributes: { rowHeight: number; descenders: number } };
 /**
  * OCR blocks → paragraphs by the same layout rules as a PDF text layer (size, spacing, indent, short last line, column jump).
  * OCR's own block/paragraph breaks are not used: the browser build splits paragraphs at short lines where the Node build does not.
  */
-export function ocrText(blocks: { paragraphs: { lines: OcrLine[] }[] }[]): string {
-  const lines: Line[] = blocks.flatMap((b) => b.paragraphs.flatMap((p) => p.lines))
-    .filter((l) => l.text.trim() && l.confidence >= 30) // below 30: junk read from pictures and rules
+export function ocrText(blocks: { paragraphs: { lines: OcrLine[] }[] }[], height = 0): { text: string; nums: number[] } {
+  const all = blocks.flatMap((b) => b.paragraphs.flatMap((p) => p.lines)).filter((l) => l.text.trim() && l.confidence >= 30); // below 30: junk from pictures
+  const edge = (l: OcrLine) => height > 0 && (l.bbox.y1 < height * 0.08 || l.bbox.y0 > height * 0.92);
+  const nums = all.filter(edge).map((l) => pageNumberIn(l.text)).filter((n) => n !== null);
+  const lines: Line[] = all
+    .filter((l) => !(edge(l) && BARE_NUMBER.test(l.text.trim()))) // a page number alone on its line is not book text
     .map((l) => ({ text: l.text.trim(), y: -(l.bbox.y1 - l.rowAttributes.descenders), h: l.rowAttributes.rowHeight, x: l.bbox.x0, x1: l.bbox.x1 }));
-  return toParagraphs(lines);
+  return { text: toParagraphs(lines), nums };
+}
+
+const BARE_NUMBER = /^(?:page\s*|p\.\s*)?[-–—(]?\s*(\d{1,4})\s*[-–—)]?\s*(?:쪽|페이지)?$/i;
+
+/**
+ * The page number printed in a header or footer line: the line itself ("12", "- 12 -", "Page 12", "12쪽"),
+ * or a number at the start or end of a short running title ("12 | Chapter 1", "Thinking Like an Economist   13").
+ */
+export function pageNumberIn(line: string): number | null {
+  const t = line.trim();
+  if (t.length > 60) return null; // a sentence (a footnote), not a header
+  const m = t.match(BARE_NUMBER) ?? t.match(/^(\d{1,4})\s*[|·•:]?\s+(?=.*[A-Za-z가-힣]).{2,}$/) ?? t.match(/^(?=.*[A-Za-z가-힣]).{2,}?\s[|·•:]?\s*(\d{1,4})$/);
+  return m ? Number(m[1]) : null;
+}
+
+/** Printed page numbers per file page: one entry per PDF page, `step` 2 when one sheet holds two book pages (a scanned spread). */
+export type Printed = { n: number; step: 1 | 2 } | null;
+
+/**
+ * Printed page numbers from each file page's header/footer number candidates. A candidate counts only when nearby pages
+ * continue it (12, 13, 14 … or 12, 14, 16 for spreads), so chapter numbers, years and footnote marks drop out.
+ * Pages without a number (chapter openers, figures) between two pages that agree are filled in.
+ */
+export function detectPageNumbers(cands: number[][]): Printed[] {
+  const out: Printed[] = cands.map(() => null);
+  const has = (j: number, v: number) => j >= 0 && j < cands.length && cands[j].includes(v);
+  cands.forEach((cs, i) => {
+    let best = 0;
+    for (const c of [...cs].sort((a, b) => a - b)) {
+      for (const step of cs.includes(c + 1) ? [2, 1] as const : [1, 2] as const) { // c and c+1 on one sheet: a spread
+        let support = 0;
+        for (let d = -3; d <= 3; d++) if (d && has(i + d, c + step * d)) support++;
+        if (support > best) { best = support; out[i] = { n: c, step }; }
+      }
+    }
+  });
+  let last = -1;
+  out.forEach((p, i) => {
+    if (!p) return;
+    const prev = last >= 0 ? out[last]! : null;
+    if (prev && i - last > 1 && prev.step === p.step && p.n - prev.n === p.step * (i - last)) {
+      for (let k = last + 1; k < i; k++) out[k] = { n: prev.n + p.step * (k - last), step: p.step };
+    }
+    last = i;
+  });
+  return out;
+}
+
+/** "5" or, for a spread, "12–13". */
+export const printedLabel = (p: Printed) => (p ? (p.step === 2 ? `${p.n}–${p.n + 1}` : String(p.n)) : '');
+
+/** The file page (1-based) that shows printed page `want`; `exact` false when it is estimated from the nearest numbered page. */
+export function fileForPrinted(printed: Printed[], want: number): { page: number; exact: boolean } | null {
+  const i = printed.findIndex((p) => p && want >= p.n && want < p.n + p.step);
+  if (i >= 0) return { page: i + 1, exact: true };
+  let near = -1;
+  printed.forEach((p, k) => { if (p && (near < 0 || Math.abs(p.n - want) < Math.abs(printed[near]!.n - want))) near = k; });
+  if (near < 0) return null;
+  const p = printed[near]!;
+  return { page: Math.min(printed.length, Math.max(1, near + 1 + Math.round((want - p.n) / p.step))), exact: false };
 }
 
 /**

@@ -43,6 +43,15 @@ writeFileSync(bookA, makePdf([
   [lines(720, ['Photosynthesis turns light into chemical energy.', 'Plants store it as sugar.']),
    'BT 3 Tr /F1 12 Tf 72 600 Td (invisible render mode text) Tj ET'].join('\n'),
 ]));
+// A printed book: cover and contents carry no number, then pages printed 1–6 in the footer (book page 4 is a chapter
+// opener without one) under a running header that repeats the chapter number.
+const bookC = join(dir, 'Printed Reader.pdf');
+const body = ['Cells are small.', 'Membranes control traffic.', 'Nuclei hold DNA.', 'Enzymes speed up chemical reactions.', 'Ribosomes make proteins.', 'Vacuoles store water.'];
+writeFileSync(bookC, makePdf([
+  lines(720, ['A Short Biology Reader']),
+  lines(720, ['Contents', 'Chapter 1 Cells 1', 'Chapter 2 Enzymes 4']),
+  ...body.map((t, i) => [i === 3 ? '' : lines(760, [i < 3 ? 'Cells 1' : 'Enzymes 2']), lines(700, [t]), i === 3 ? '' : `BT /F1 10 Tf 300 30 Td (${i + 1}) Tj ET`].join('\n')),
+]));
 const bookB = join(dir, 'Economics 101.pdf');
 writeFileSync(bookB, makePdf([lines(720, ['Opportunity cost is the value of the next best', 'alternative. Energy prices affect it.'])]));
 
@@ -110,7 +119,7 @@ try {
   await page.getByText('Economics 101', { exact: true }).waitFor({ timeout: 60000 });
   await page.getByText('Biology Basics', { exact: true }).waitFor();
   await page.getByText('숨은 글자 3곳').waitFor();
-  const estimate = page.getByText(/^전체 해석 예상\(\d+쪽\): 약 [\d,.만]+ 토큰 · Claude 약 \$(\d+\.\d\d|0\.01 미만) · Groq 무료$/);
+  const estimate = page.getByText(/^전체 해석 예상\(\d+장\): 약 [\d,.만]+ 토큰 · Claude 약 \$(\d+\.\d\d|0\.01 미만) · Groq 무료$/);
   assert.equal(await estimate.count(), 2, 'each English book shows its translation estimate');
 
   // Search across both books.
@@ -127,7 +136,7 @@ try {
   assert.ok(!original.includes('banana') && !original.includes('tiny secret'), 'hidden text kept out of the reading text');
   assert.match(await page.locator('.hidden-list').innerText(), /banana[\s\S]*배경과 같은 색[\s\S]*tiny secret note[\s\S]*작은/);
 
-  await page.getByRole('button', { name: '1쪽 해석하기' }).click();
+  await page.getByRole('button', { name: '1장 해석하기' }).click();
   await page.getByText('세포는 생명의 기본 단위입니다.').waitFor();
   const tr = sent.find((b) => b.task === 'translate');
   assert.equal(tr.engine, undefined, 'no choice yet: server default (Claude)');
@@ -135,25 +144,25 @@ try {
   if (shots) await page.screenshot({ path: join(shots, '2-reader.png') });
 
   // Page jump + invisible render mode on page 2.
-  await page.getByLabel('쪽 번호로 이동').fill('2');
-  await page.getByLabel('쪽 번호로 이동').press('Enter');
+  await page.getByLabel('파일 장 번호로 이동').fill('2');
+  await page.getByLabel('파일 장 번호로 이동').press('Enter');
   await page.locator('.original').getByText('Photosynthesis turns light').waitFor();
   await page.getByText('invisible render mode text').waitFor();
   assert.ok(!(await page.locator('.original').innerText()).includes('invisible render'));
 
   // Translation is cached: back to page 1 shows it without a new request.
   const before = sent.length;
-  await page.getByRole('button', { name: '이전 쪽' }).click();
+  await page.getByRole('button', { name: '이전 장' }).click();
   await page.getByText('세포는 생명의 기본 단위입니다.').waitFor();
   assert.equal(sent.length, before);
   assert.equal(await page.locator('.pair').count(), 2, 'original and Korean paragraphs side by side');
 
   // Range translation skips cached pages; collected view and download.
-  await page.getByLabel('해석 시작 쪽').fill('1');
-  await page.getByLabel('해석 끝 쪽').fill('2');
-  await page.getByText(/^이 범위 예상\(2쪽, 이미 해석한 쪽 포함\): 약 [\d,]+ 토큰/).waitFor();
+  await page.getByLabel('해석 시작 장').fill('1');
+  await page.getByLabel('해석 끝 장').fill('2');
+  await page.getByText(/^이 범위 예상\(2장, 이미 해석한 장 포함\): 약 [\d,]+ 토큰/).waitFor();
   await page.getByRole('button', { name: '범위 해석' }).click();
-  await page.getByText('해석한 쪽 2/2').waitFor();
+  await page.getByText('해석한 장 2/2').waitFor();
   assert.equal(sent.length - before, 1, 'only the untranslated page is sent');
   const download = page.waitForEvent('download');
   await page.getByRole('button', { name: '텍스트 파일로 저장' }).click();
@@ -172,10 +181,10 @@ try {
   await page.getByLabel('AI 엔진').selectOption('groq');
   // Range summary with clickable citation.
   await page.getByRole('tab', { name: '요약' }).click();
-  await page.getByLabel('시작 쪽').fill('1');
-  await page.getByLabel('끝 쪽').fill('2');
+  await page.getByLabel('요약 시작 장').fill('1');
+  await page.getByLabel('요약 끝 장').fill('2');
   await page.getByRole('button', { name: '범위 요약' }).click();
-  await page.getByRole('button', { name: '[p.1]' }).click();
+  await page.getByRole('button', { name: '[1장]' }).click();
   assert.equal(sent.find((b) => b.task === 'summarize').engine, 'groq');
   await page.locator('.original').getByText('Cells are the basic unit of life.').waitFor();
 
@@ -184,7 +193,7 @@ try {
   await page.getByLabel('질문').fill('광합성이 뭐야?');
   await page.getByLabel('서재의 모든 책').check();
   await page.getByRole('button', { name: '질문하기' }).click();
-  await page.getByRole('button', { name: '[#2 p.1]' }).waitFor();
+  await page.getByRole('button', { name: '[#2 1장]' }).waitFor();
   await page.getByRole('status').filter({ hasText: 'Claude 사용량을 다 써서' }).first().waitFor();
   const askBody = sent.find((b) => b.task === 'ask');
   assert.match(askBody.text, /\[#1 p\.2\]/);
@@ -205,17 +214,17 @@ try {
   await q1.getByText('정답:').waitFor();
   await q2.getByText('정답:').waitFor();
   assert.equal(await page.getByRole('region', { name: /^문제 \d+$/ }).count(), 2, 'two questions');
-  assert.match(await q1.innerText(), /관련 쪽\s*p\.1[\s\S]*Mitochondria produce energy for the cell\./, 'page and sentence found without AI');
+  assert.match(await q1.innerText(), /관련 장\s*1장[\s\S]*Mitochondria produce energy for the cell\./, 'page and sentence found without AI');
   const quizSent = sent.slice(quizFrom);
   assert.equal(quizSent.filter((b) => b.task === 'quiz').length, 2);
   assert.match(quizSent.find((b) => b.task === 'quiz' && /organelle/.test(b.question)).text, /^\[p\.1\]/);
   assert.ok(quizSent.some((b) => b.task === 'keywords' && /광합성/.test(b.question)), 'a Korean question about an English book gets English search words');
   assert.match(quizSent.find((b) => b.task === 'quiz' && /광합성/.test(b.question)).text, /^\[p\.2\]/);
   if (shots) await page.screenshot({ path: join(shots, '3b-quiz.png') });
-  await q2.getByRole('button', { name: 'p.2' }).first().click();
+  await q2.getByRole('button', { name: '2장' }).first().click();
   await page.locator('.original').getByText('Photosynthesis turns light').waitFor();
   const quizCount = sent.length;
-  await q1.getByRole('button', { name: '[p.1]' }).click(); // a citation inside the answer must not resend the quiz
+  await q1.getByRole('button', { name: '[1장]' }).click(); // a citation inside the answer must not resend the quiz
   await page.locator('.original').getByText('Cells are the basic unit of life.').waitFor();
   assert.equal(sent.length, quizCount);
 
@@ -225,9 +234,9 @@ try {
   await page.locator('.hidden-box').first().waitFor();
   if (shots) await page.screenshot({ path: join(shots, '4-hidden.png') });
 
-  await page.getByRole('button', { name: '[#2 p.1]' }).count(); // still harmless if tab changed
+  await page.getByRole('button', { name: '[#2 1장]' }).count(); // still harmless if tab changed
   await page.getByRole('tab', { name: '질문' }).click();
-  await page.getByRole('button', { name: '[#2 p.1]' }).click();
+  await page.getByRole('button', { name: '[#2 1장]' }).click();
   await page.getByText('Opportunity cost is the value').waitFor();
 
   // 한글 files: HWP and HWPX with white / tiny text (tests/fixtures).
@@ -268,14 +277,14 @@ try {
   // Scanned PDF (page images only): read on this device by OCR (English, Korean, two columns, upside down),
   // then usable for search and quiz, and kept for the next visit.
   await page.locator('input[type=file]').setInputFiles('tests/fixtures/scanned.pdf');
-  await page.getByText('스캔본: 글자 읽기 전 5쪽').waitFor({ timeout: 30000 });
+  await page.getByText('스캔본: 글자 읽기 전 5장').waitFor({ timeout: 30000 });
   await page.getByRole('link', { name: 'scanned', exact: true }).click();
   await page.getByText(/스캔본 글자 읽는 중/).waitFor();
   await page.locator('.original').getByText(/Ribosomes build proteins by reading the genetic instructions/).waitFor({ timeout: 90000 });
   await page.getByText(/스캔본 글자 읽는 중/).waitFor({ state: 'detached', timeout: 180000 });
   assert.match(await page.locator('.original').innerText(), /그림에서 읽은 글자[\s\S]*Chapter 2\. The Cell Factory[\s\S]*Lysosomes break down worn-out parts of the cell and recycle their materials\./);
   await page.locator('.original p', { hasText: /^Chapter 2\. The Cell Factory$/ }).waitFor(); // heading is its own paragraph
-  const goTo = async (n) => { await page.getByLabel('쪽 번호로 이동').fill(String(n)); await page.getByLabel('쪽 번호로 이동').press('Enter'); };
+  const goTo = async (n) => { await page.getByLabel('파일 장 번호로 이동').fill(String(n)); await page.getByLabel('파일 장 번호로 이동').press('Enter'); };
   await goTo(3); // a two-column textbook scan: columns read in order, hyphenated words re-joined
   await page.locator('.original').getByText(/underlies nearly every argument in microeconomic theory\. Firms compare the expected return/).first().waitFor(); // the sample page has this paragraph twice
   await goTo(4); // a Korean scan
@@ -291,8 +300,8 @@ try {
   await page.waitForFunction(() => /엽록체/.test(document.querySelector('textarea[aria-label="퀴즈 문제"]')?.value ?? ''), null, { timeout: 60000 });
   assert.match(await page.getByLabel('퀴즈 문제').inputValue(), /1\. What packages proteins\?\s*a\) Golgi apparatus\s*b\) nucleus\s*2\. 엽록체는/);
   await page.getByRole('button', { name: '빠르게 찾기' }).click();
-  assert.match(await page.getByRole('region', { name: '문제 1' }).innerText(), /관련 쪽\s*p\.2[\s\S]*Golgi apparatus packages proteins/);
-  assert.match(await page.getByRole('region', { name: '문제 2' }).innerText(), /관련 쪽\s*p\.4[\s\S]*엽록체는 빛 에너지를/);
+  assert.match(await page.getByRole('region', { name: '문제 1' }).innerText(), /관련 장\s*2장[\s\S]*Golgi apparatus packages proteins/);
+  assert.match(await page.getByRole('region', { name: '문제 2' }).innerText(), /관련 장\s*4장[\s\S]*엽록체는 빛 에너지를/);
   await page.reload();
   await page.locator('.original').getByText(/Ribosomes build proteins/).waitFor();
   assert.equal(await page.getByText(/스캔본 글자 읽는 중/).count(), 0, 'OCR text was saved; not read again');
@@ -300,6 +309,28 @@ try {
   await page.getByRole('link', { name: '← 서재' }).click();
   await page.getByText('Economics 101', { exact: true }).waitFor();
   assert.equal(await page.getByText(/스캔본: 글자 읽기 전/).count(), 0);
+  // Printed page numbers: the file's own count (장) and the number printed in the book (쪽) are separate.
+  await page.locator('input[type=file]').setInputFiles(bookC);
+  await page.getByRole('link', { name: 'Printed Reader' }).click();
+  await page.locator('.original').getByText('A Short Biology Reader').waitFor();
+  const valueIs = (label, v) => page.waitForFunction(([l, v]) => document.querySelector(`input[aria-label="${l}"]`)?.value === v, [label, v], { timeout: 5000 });
+  await valueIs('책 쪽 번호로 이동', ''); // the cover has no printed number
+  await page.getByLabel('파일 장 번호로 이동').fill('3');
+  await page.getByLabel('파일 장 번호로 이동').press('Enter');
+  await page.locator('.original').getByText('Cells are small.').waitFor();
+  await valueIs('책 쪽 번호로 이동', '1');
+  await page.getByLabel('책 쪽 번호로 이동').fill('4'); // the chapter opener prints no number: filled in from its neighbours
+  await page.getByLabel('책 쪽 번호로 이동').press('Enter');
+  await page.locator('.original').getByText('Enzymes speed up chemical reactions.').waitFor();
+  await valueIs('파일 장 번호로 이동', '6');
+  assert.ok(!(await page.locator('.original').innerText()).match(/^\s*[1-6]\s*$/m), 'printed numbers are not reading text');
+  await page.getByRole('tab', { name: '퀴즈' }).click();
+  await page.getByLabel('AI가 정답과 근거도 찾기').uncheck();
+  await page.getByLabel('퀴즈 문제').fill('5쪽에서 무엇을 만드나?');
+  await page.getByRole('button', { name: '빠르게 찾기' }).click();
+  assert.match(await page.getByRole('region', { name: '문제 1' }).innerText(), /관련 장\s*7장 · 책 5쪽[\s\S]*Ribosomes make proteins\./, 'a page named in the question goes first');
+  await page.getByRole('link', { name: '← 서재' }).click();
+  await page.getByText('Economics 101', { exact: true }).waitFor();
   await page.getByRole('link', { name: 'Economics 101' }).click();
 
   // Phone layout.

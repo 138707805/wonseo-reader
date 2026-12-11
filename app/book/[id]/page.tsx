@@ -1,10 +1,10 @@
 'use client';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { all, get, put, type Book } from '@/lib/db';
 import { ai, getStatus, type Price } from '@/lib/ai';
-import { bestSentence, chunkPages, fmtTokens, fmtUsd, isKorean, needsOcr, questionWords, rankPages, searchPages, splitQuiz, translateEstimate } from '@/lib/text';
+import { bestSentence, chunkPages, detectPageNumbers, fileForPrinted, fmtTokens, fmtUsd, isKorean, needsOcr, printedLabel, questionWords, rankPages, searchPages, splitQuiz, translateEstimate } from '@/lib/text';
 import type { Pdf } from '@/lib/pdf';
 import { Rich } from '@/components/Rich';
 import { EngineSelect } from '@/components/EngineSelect';
@@ -28,6 +28,8 @@ export default function Reader() {
   const [pdf, setPdf] = useState<Pdf | null>(null);
   const [page, setPage] = useState(1);
   const [jump, setJump] = useState('1');
+  const [bookJump, setBookJump] = useState('');
+  const [jumpNote, setJumpNote] = useState<{ page: number; text: string } | null>(null);
   const [view, setView] = useState<'text' | 'image'>('text');
   const [pane, setPane] = useState<'left' | 'right'>('left');
   const [tab, setTab] = useState<Tab>('tr');
@@ -69,9 +71,23 @@ export default function Reader() {
     window.scrollTo({ top: 0 });
   }, [book]);
 
+  // Two numbers for a page: its place in the file ("12장", counted 1…pageCount) and the number printed in the book ("책 5쪽").
+  const printed = useMemo(() => (book && book.kind !== 'hwp' ? detectPageNumbers(book.pages.map((p) => p.nums ?? [])) : []), [book]);
+  const hasPrinted = printed.filter(Boolean).length >= 2;
+  const at = (n: number) => (printed[n - 1] ? `${n}장 · 책 ${printedLabel(printed[n - 1])}쪽` : `${n}장`);
+  useEffect(() => { setBookJump(printed[page - 1] ? String(printed[page - 1]!.n) : ''); }, [printed, page]);
+
+  function toPrinted(want: number) {
+    const r = fileForPrinted(printed, want);
+    if (!r) return;
+    go(r.page);
+    setJumpNote(r.exact ? null : { page: r.page, text: `책 ${want}쪽이 인쇄된 장을 찾지 못해 가장 가까운 ${at(r.page)}으로 왔습니다.` });
+  }
+
   // Load the book and its PDF.
   useEffect(() => {
     let doc: Pdf | undefined;
+    let alive = true;
     (async () => {
       const b = await get<Book>('books', id);
       setBook(b ?? null);
@@ -90,10 +106,18 @@ export default function Reader() {
         doc = await openPdf(await file.arrayBuffer());
         setPdf(doc);
         bookRef.current = b;
-        readScans(b, doc, p);
+        if (b.pages.some((pg) => !pg.nums)) { // added before printed page numbers were read: scan the text layer once (fast)
+          const { scanNumbers } = await import('@/lib/pdf');
+          const nums = await scanNumbers(doc);
+          if (!alive || bookRef.current?.id !== b.id) return;
+          bookRef.current = { ...bookRef.current, pages: bookRef.current.pages.map((pg, i) => ({ ...pg, nums: pg.nums ?? nums[i] ?? [] })) };
+          setBook(bookRef.current);
+          await put('books', b.id, bookRef.current);
+        }
+        readScans(bookRef.current, doc, p);
       }
     })();
-    return () => { if (ocrRun.current) ocrRun.current.stop = true; doc?.loadingTask.destroy(); };
+    return () => { alive = false; if (ocrRun.current) ocrRun.current.stop = true; doc?.loadingTask.destroy(); };
   }, [id]);
 
   /** Scanned pages have no text layer: read them by OCR, the open page first, saving each page so a later visit resumes. */
@@ -108,11 +132,11 @@ export default function Reader() {
     setOcr({ done, total: todo.length });
     try {
       const { ocrPages } = await import('@/lib/ocr');
-      await ocrPages(doc, todo, async (n, text) => {
+      await ocrPages(doc, todo, async (n, text, nums) => {
         const cur = bookRef.current;
         if (run.stop || !cur || cur.id !== b.id) return; // never write one book's pages into another
         const pages = cur.pages.slice();
-        pages[n - 1] = { ...pages[n - 1], text: text || pages[n - 1].text, ocr: true };
+        pages[n - 1] = { ...pages[n - 1], text: text || pages[n - 1].text, ocr: true, nums: [...new Set([...(pages[n - 1].nums ?? []), ...nums])] };
         bookRef.current = { ...cur, pages };
         setBook(bookRef.current);
         await put('books', b.id, bookRef.current);
@@ -196,7 +220,7 @@ export default function Reader() {
     stopRef.current = false;
     setCollected(null);
     setBulk(true);
-    return run('해석할 쪽을 고르는 중…', async () => {
+    return run('해석할 장을 고르는 중…', async () => {
       const todo: number[] = [];
       for (let p = a; p <= b; p++) {
         const text = book!.pages[p - 1].text;
@@ -204,7 +228,7 @@ export default function Reader() {
       }
       for (const [i, p] of todo.entries()) {
         if (stopRef.current) break;
-        setBusy(`해석하는 중… ${i + 1}/${todo.length}쪽 (p.${p})`);
+        setBusy(`해석하는 중… ${i + 1}/${todo.length}장 (${at(p)})`);
         const t = await ai('translate', { text: book!.pages[p - 1].text }, onWait);
         await put('cache', `${id}:tr:${p}`, t);
         if (pageRef.current === p) setTr(t);
@@ -223,7 +247,7 @@ export default function Reader() {
   }
 
   function download() {
-    const text = collected!.map(({ p, t }) => `── ${p}쪽 ──\n\n${t}`).join('\n\n');
+    const text = collected!.map(({ p, t }) => `── ${at(p)} ──\n\n${t}`).join('\n\n');
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' }));
     a.download = `${book!.title} 해석.txt`;
@@ -280,7 +304,16 @@ export default function Reader() {
       const top = rankPages(texts, words, 3);
       return { pages: top.map((i) => i + 1), sentence: top.length ? bestSentence(texts[top[0]], words) : '' };
     };
-    const items: QuizItem[] = qs.map((q) => ({ q, ...find(questionWords(q)) }));
+    // A page the question names ("45쪽", "p. 45") is printed numbering: that page goes first.
+    const named = (q: string) => {
+      const m = q.match(/(\d{1,4})\s*(?:쪽|페이지)|\bp(?:age|p?\.)\s*(\d{1,4})/i);
+      const r = m && hasPrinted ? fileForPrinted(printed, Number(m[1] ?? m[2])) : null;
+      return r?.exact ? r.page : 0;
+    };
+    const items: QuizItem[] = qs.map((q) => {
+      const f = find(questionWords(q)), n = named(q);
+      return n ? { q, pages: [n, ...f.pages.filter((x) => x !== n)].slice(0, 3), sentence: (f.pages[0] === n && f.sentence) || bestSentence(texts[n - 1], questionWords(q)) || texts[n - 1].replace(/\s+/g, ' ').slice(0, 200) } : { q, ...f };
+    });
     setQuiz(items);
     if (!quizAi) return;
     const update = (i: number, patch: Partial<QuizItem>) => setQuiz((s) => s.map((x, j) => (j === i ? { ...x, ...patch } : x)));
@@ -318,6 +351,8 @@ export default function Reader() {
     });
   }
 
+  const citeLabel = (p: number, k?: number) => (k ? `#${k} ${p}장` : at(p));
+
   function cite(p: number, k?: number) {
     const target = k ? askBooks[k - 1] : book;
     if (target && target.id !== id) router.push(`/book/${target.id}?p=${p}`);
@@ -342,12 +377,20 @@ export default function Reader() {
         <Link href="/">← 서재</Link>
         <span className="title" title={book.title}>{book.title}</span>
         <span className="row" style={{ marginLeft: 'auto' }}>
-          <button onClick={() => go(page - 1)} disabled={page <= 1} aria-label="이전 쪽">◀</button>
-          <form className="row" onSubmit={(e) => { e.preventDefault(); go(Number(jump)); }}>
-            <input type="number" min={1} max={book.pageCount} value={jump} onChange={(e) => setJump(e.target.value)} aria-label="쪽 번호로 이동" />
-            <span className="muted">/ {book.pageCount}</span>
+          <button onClick={() => go(page - 1)} disabled={page <= 1} aria-label="이전 장">◀</button>
+          <form className="row" onSubmit={(e) => { e.preventDefault(); go(Number(jump)); }} title="첨부한 파일에서 몇 번째 장인지(첫 장부터 센 번호)">
+            <span className="muted">파일</span>
+            <input type="number" min={1} max={book.pageCount} value={jump} onChange={(e) => setJump(e.target.value)} aria-label="파일 장 번호로 이동" />
+            <span className="muted">/ {book.pageCount}장</span>
           </form>
-          <button onClick={() => go(page + 1)} disabled={page >= book.pageCount} aria-label="다음 쪽">▶</button>
+          <button onClick={() => go(page + 1)} disabled={page >= book.pageCount} aria-label="다음 장">▶</button>
+          {hasPrinted && (
+            <form className="row" onSubmit={(e) => { e.preventDefault(); if (Number(bookJump) > 0) toPrinted(Number(bookJump)); }} title="책에 인쇄된 쪽 번호">
+              <span className="muted">책</span>
+              <input type="number" min={1} value={bookJump} placeholder="–" onChange={(e) => setBookJump(e.target.value)} aria-label="책 쪽 번호로 이동" />
+              <span className="muted">쪽{printed[page - 1]?.step === 2 && `(~${printed[page - 1]!.n + 1})`}</span>
+            </form>
+          )}
         </span>
         <div className="panes-switch row tabs" style={{ width: '100%', margin: 0 }}>
           <button aria-selected={pane === 'left'} onClick={() => setPane('left')}>원문</button>
@@ -355,10 +398,11 @@ export default function Reader() {
         </div>
       </header>
 
+      {jumpNote?.page === page && <p className="ocrbar" role="status">{jumpNote.text}</p>}
       {ocr && (
         <p className="ocrbar row" role={ocr.error ? 'alert' : undefined}>
           {ocr.error ? <span className="error">스캔본 글자 읽기가 멈췄습니다: {ocr.error}</span>
-            : <span>스캔본 글자 읽는 중… {ocr.done}/{ocr.total}쪽 · 이 화면을 열어 두세요(닫아도 다음에 열면 이어서 읽음)</span>}
+            : <span>스캔본 글자 읽는 중… {ocr.done}/{ocr.total}장 · 이 화면을 열어 두세요(닫아도 다음에 열면 이어서 읽음)</span>}
           {!ocr.error && <button onClick={() => { if (ocrRun.current) ocrRun.current.stop = true; setOcr(null); }}>중지</button>}
           {ocr.error && pdf && <button onClick={() => readScans(bookRef.current!, pdf, page)}>다시 시도</button>}
         </p>
@@ -384,7 +428,7 @@ export default function Reader() {
             </div>
           ) : (
             <div ref={imgWrapRef} className="page-img">
-              <canvas ref={canvasRef} aria-label={`${page}쪽 원본`} />
+              <canvas ref={canvasRef} aria-label={`${at(page)} 원본`} />
               {scale > 0 && cur.hidden.map((h, i) => (
                 <div key={i} className="hidden-box" title={`숨은 글자: ${h.text}`}
                   style={{ left: h.rect[0] * scale, top: h.rect[1] * scale, width: Math.max(8, (h.rect[2] - h.rect[0]) * scale), height: Math.max(8, (h.rect[3] - h.rect[1]) * scale) }} />
@@ -412,14 +456,14 @@ export default function Reader() {
           {tab === 'tr' && (
             <div className="stack">
               <div className="row">
-                <button className="primary" onClick={translate} disabled={!!busy || !cur.text || korean}>{korean ? '한국어 쪽(해석 필요 없음)' : tr ? '다시 해석' : `${page}쪽 해석하기`}</button>
-                <label className="row muted"><input type="checkbox" checked={auto} onChange={(e) => { setAuto(e.target.checked); localStorage.setItem('autoTranslate', e.target.checked ? '1' : '0'); }} /> 쪽을 넘기면 자동 해석</label>
+                <button className="primary" onClick={translate} disabled={!!busy || !cur.text || korean}>{korean ? '한국어 쪽(해석 필요 없음)' : tr ? '다시 해석' : `${page}장 해석하기`}</button>
+                <label className="row muted"><input type="checkbox" checked={auto} onChange={(e) => { setAuto(e.target.checked); localStorage.setItem('autoTranslate', e.target.checked ? '1' : '0'); }} /> 장을 넘기면 자동 해석</label>
               </div>
               <div className="row">
-                <span className="muted">여러 쪽 해석</span>
-                <input type="number" min={1} max={book.pageCount} value={trRange.from} onChange={(e) => setTrRange({ ...trRange, from: Number(e.target.value) })} aria-label="해석 시작 쪽" style={{ width: 72 }} />
+                <span className="muted">여러 장 해석</span>
+                <input type="number" min={1} max={book.pageCount} value={trRange.from} onChange={(e) => setTrRange({ ...trRange, from: Number(e.target.value) })} aria-label="해석 시작 장" style={{ width: 72 }} />
                 ~
-                <input type="number" min={1} max={book.pageCount} value={trRange.to} onChange={(e) => setTrRange({ ...trRange, to: Number(e.target.value) })} aria-label="해석 끝 쪽" style={{ width: 72 }} />
+                <input type="number" min={1} max={book.pageCount} value={trRange.to} onChange={(e) => setTrRange({ ...trRange, to: Number(e.target.value) })} aria-label="해석 끝 장" style={{ width: 72 }} />
                 <button onClick={() => translateRange(trRange.from, trRange.to)} disabled={!!busy}>범위 해석</button>
                 {bulk && <button onClick={() => { stopRef.current = true; }}>중지</button>}
                 <button className="link" onClick={showCollected} disabled={!!busy}>해석 모아 보기</button>
@@ -427,9 +471,9 @@ export default function Reader() {
               {(() => {
                 const a = Math.max(1, Math.min(trRange.from, trRange.to)), b = Math.min(book.pageCount, Math.max(trRange.from, trRange.to), a + MAX_TRANSLATE_PAGES - 1);
                 const est = translateEstimate(book.pages.slice(a - 1, b).map((p) => p.text), price);
-                return <p className="muted">이 범위 예상({est.pages}쪽, 이미 해석한 쪽 포함): 약 {fmtTokens(est.tokens)} 토큰 · Claude 약 {fmtUsd(est.claudeUsd)} · Groq 무료</p>;
+                return <p className="muted">이 범위 예상({est.pages}장, 이미 해석한 장 포함): 약 {fmtTokens(est.tokens)} 토큰 · Claude 약 {fmtUsd(est.claudeUsd)} · Groq 무료</p>;
               })()}
-              <p className="muted">한 번에 최대 {MAX_TRANSLATE_PAGES}쪽, 이미 해석한 쪽은 건너뜁니다. Claude 한도를 다 쓰면 무료 엔진(Groq)으로 이어서 해석합니다.</p>
+              <p className="muted">한 번에 최대 {MAX_TRANSLATE_PAGES}장, 이미 해석한 장은 건너뜁니다. 범위는 파일 장 번호입니다. Claude 한도를 다 쓰면 무료 엔진(Groq)으로 이어서 해석합니다.</p>
               {tr ? (
                 <div className="translation">
                   <label className="row muted"><input type="checkbox" checked={pair} onChange={(e) => { setPair(e.target.checked); localStorage.setItem('pairView', e.target.checked ? '1' : '0'); }} /> 원문 문단과 번갈아 보기</label>
@@ -441,17 +485,17 @@ export default function Reader() {
                     return ko.map((t, i) => <p key={i}>{t}</p>);
                   })()}
                 </div>
-              ) : !busy && !korean && <p className="muted">아직 해석하지 않은 쪽입니다. 한 번 해석한 쪽은 저장되어 다시 열 때 바로 보입니다.</p>}
+              ) : !busy && !korean && <p className="muted">아직 해석하지 않은 장입니다. 한 번 해석한 장은 저장되어 다시 열 때 바로 보입니다.</p>}
               {collected && (
                 <section className="card stack" aria-label="해석 모아 보기">
                   <div className="row">
-                    <strong>해석한 쪽 {collected.length}/{book.pageCount}</strong>
+                    <strong>해석한 장 {collected.length}/{book.pageCount}</strong>
                     <button style={{ marginLeft: 'auto' }} onClick={download} disabled={!collected.length}>텍스트 파일로 저장</button>
                     <button onClick={() => setCollected(null)}>닫기</button>
                   </div>
                   {collected.map(({ p, t }) => (
                     <div key={p}>
-                      <button className="link" onClick={() => { go(p); setPane('left'); }}>{p}쪽</button>
+                      <button className="link" onClick={() => { go(p); setPane('left'); }}>{at(p)}</button>
                       {t.split(/\n{2,}/).map((x, i) => <p key={i}>{x}</p>)}
                     </div>
                   ))}
@@ -463,15 +507,15 @@ export default function Reader() {
           {tab === 'sum' && (
             <div className="stack">
               <div className="row">
-                <button onClick={() => summarize(page, page)} disabled={!!busy}>{page}쪽 요약</button>
+                <button onClick={() => summarize(page, page)} disabled={!!busy}>{page}장 요약</button>
                 <span className="muted">범위</span>
-                <input type="number" min={1} max={book.pageCount} value={sum.from} onChange={(e) => setSum({ ...sum, from: Number(e.target.value) })} aria-label="시작 쪽" style={{ width: 72 }} />
+                <input type="number" min={1} max={book.pageCount} value={sum.from} onChange={(e) => setSum({ ...sum, from: Number(e.target.value) })} aria-label="요약 시작 장" style={{ width: 72 }} />
                 ~
-                <input type="number" min={1} max={book.pageCount} value={sum.to} onChange={(e) => setSum({ ...sum, to: Number(e.target.value) })} aria-label="끝 쪽" style={{ width: 72 }} />
+                <input type="number" min={1} max={book.pageCount} value={sum.to} onChange={(e) => setSum({ ...sum, to: Number(e.target.value) })} aria-label="요약 끝 장" style={{ width: 72 }} />
                 <button className="primary" onClick={() => summarize(sum.from, sum.to)} disabled={!!busy}>범위 요약</button>
               </div>
-              <p className="muted">한 번에 최대 {MAX_SUMMARY_PAGES}쪽. 장(chapter) 단위로 범위를 잡으면 좋습니다.</p>
-              {sum.text && <div className="card"><Rich text={sum.text} onCite={cite} /></div>}
+              <p className="muted">한 번에 최대 {MAX_SUMMARY_PAGES}장(파일 장 번호). 단원(chapter) 단위로 범위를 잡으면 좋습니다.</p>
+              {sum.text && <div className="card"><Rich text={sum.text} onCite={cite} label={citeLabel} /></div>}
             </div>
           )}
 
@@ -483,10 +527,10 @@ export default function Reader() {
                 <label className="row"><input type="radio" checked={ask.scope === 'all'} onChange={() => setAsk({ ...ask, scope: 'all' })} /> 서재의 모든 책</label>
                 <button className="primary" disabled={!!busy || !ask.q.trim()}>질문하기</button>
               </div>
-              <p className="muted">책에서 관련 쪽을 찾아 그 내용만으로 답합니다. 답의 [p.N]을 누르면 그 쪽으로 갑니다.</p>
+              <p className="muted">책에서 관련 쪽을 찾아 그 내용만으로 답합니다. 답의 [12장 · 책 5쪽] 같은 표시를 누르면 그 장으로 갑니다.</p>
               {ask.text && (
                 <div className="card">
-                  <Rich text={ask.text} onCite={cite} />
+                  <Rich text={ask.text} onCite={cite} label={citeLabel} />
                   {askBooks.length > 1 && <p className="muted">{askBooks.map((b, k) => `#${k + 1} ${b.title}`).join(' · ')}</p>}
                 </div>
               )}
@@ -508,17 +552,17 @@ export default function Reader() {
                   </label>
                 </div>
                 <p className="muted">화면 캡처는 이 칸에 바로 붙여 넣어도(Ctrl+V) 글자로 바뀝니다. 사진에서 읽은 글자는 틀릴 수 있으니 한 번 훑어보고 찾으세요.</p>
-                {ocr && <p className="error">스캔본 글자를 아직 읽는 중입니다({ocr.total - ocr.done}쪽 남음). 다 읽기 전에는 그 쪽들이 찾기에서 빠집니다.</p>}
-                <p className="muted">관련 쪽은 AI 없이 바로 보여 주고, AI 정답은 이어서 채워집니다. 문제는 번호(1. 2. …)나 빈 줄로 나누고, 한 번에 {MAX_QUIZ}문제까지. AI 답은 틀릴 수 있으니 [p.N]을 눌러 근거를 꼭 확인하세요.</p>
+                {ocr && <p className="error">스캔본 글자를 아직 읽는 중입니다({ocr.total - ocr.done}장 남음). 다 읽기 전에는 그 쪽들이 찾기에서 빠집니다.</p>}
+                <p className="muted">관련 쪽은 AI 없이 바로 보여 주고, AI 정답은 이어서 채워집니다. 문제는 번호(1. 2. …)나 빈 줄로 나누고, 한 번에 {MAX_QUIZ}문제까지. &lsquo;45쪽&rsquo;처럼 쪽을 적으면 책에 인쇄된 그 쪽을 먼저 봅니다. AI 답은 틀릴 수 있으니 근거 표시를 눌러 꼭 확인하세요.</p>
               </form>
               {quiz.map((it, i) => (
                 <section key={i} className="card stack" aria-label={`문제 ${i + 1}`}>
                   <strong style={{ whiteSpace: 'pre-wrap' }}>{it.q}</strong>
                   {it.pages.length > 0 ? (
-                    <div className="row"><span className="muted">관련 쪽</span>{it.pages.map((p) => <button key={p} className="link" onClick={() => cite(p)}>p.{p}</button>)}</div>
+                    <div className="row"><span className="muted">관련 장</span>{it.pages.map((p) => <button key={p} className="link" onClick={() => cite(p)}>{at(p)}</button>)}</div>
                   ) : !it.err && <p className="muted">관련 쪽을 아직 못 찾았습니다.</p>}
-                  {it.sentence && <p className="muted">&ldquo;{it.sentence}&rdquo; <span>(p.{it.pages[0]})</span></p>}
-                  {it.answer ? <Rich text={it.answer} onCite={cite} /> : it.err ? <p className="error">{it.err}</p> : busy && <p className="muted">AI 답 기다리는 중…</p>}
+                  {it.sentence && <p className="muted">&ldquo;{it.sentence}&rdquo; <span>({at(it.pages[0])})</span></p>}
+                  {it.answer ? <Rich text={it.answer} onCite={cite} label={citeLabel} /> : it.err ? <p className="error">{it.err}</p> : busy && <p className="muted">AI 답 기다리는 중…</p>}
                 </section>
               ))}
             </div>
@@ -530,7 +574,7 @@ export default function Reader() {
               {query.trim().length > 1 && <p className="muted">{hits.length}{hits.length === 200 ? '+' : ''}곳</p>}
               <ul className="hits">
                 {hits.map((h, i) => (
-                  <li key={i}><button className="link" onClick={() => { go(h.page); setPane('left'); setView('text'); }}>p.{h.page}</button> <span className="muted"><Highlight text={h.snippet} q={query} /></span></li>
+                  <li key={i}><button className="link" onClick={() => { go(h.page); setPane('left'); setView('text'); }}>{at(h.page)}</button> <span className="muted"><Highlight text={h.snippet} q={query} /></span></li>
                 ))}
               </ul>
             </div>
@@ -545,7 +589,7 @@ export default function Reader() {
               {allHidden.length === 0 ? <p>이 책에서는 숨은 글자를 찾지 못했습니다.</p> : (
                 <ul className="hits">
                   {allHidden.map((h, i) => (
-                    <li key={i}><button className="link" onClick={() => { go(h.page); setView(hwp ? 'text' : 'image'); setPane('left'); }}>p.{h.page}</button> &ldquo;{h.text}&rdquo; <span className="muted">— {h.reason}</span></li>
+                    <li key={i}><button className="link" onClick={() => { go(h.page); setView(hwp ? 'text' : 'image'); setPane('left'); }}>{at(h.page)}</button> &ldquo;{h.text}&rdquo; <span className="muted">— {h.reason}</span></li>
                   ))}
                 </ul>
               )}
@@ -558,7 +602,7 @@ export default function Reader() {
       {explain && (
         <aside className="sheet" aria-label="선택한 부분 해석">
           <div className="row"><strong lang="en" style={{ fontFamily: 'Georgia, serif' }}>&ldquo;{explain.src.slice(0, 200)}&rdquo;</strong><button style={{ marginLeft: 'auto' }} onClick={() => setExplain(null)}>닫기</button></div>
-          <Rich text={explain.text} onCite={cite} />
+          <Rich text={explain.text} onCite={cite} label={citeLabel} />
         </aside>
       )}
     </>

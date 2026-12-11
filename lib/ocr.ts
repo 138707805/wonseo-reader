@@ -26,19 +26,20 @@ function rotated(src: HTMLCanvasElement, deg: number) {
 }
 
 /** Read a canvas; a page that has words but reads poorly (upright pages score ~90+, upside-down ~45) is tried turned around. */
-async function read(worker: Worker, canvas: HTMLCanvasElement): Promise<OcrResult> {
-  let best = (await worker.recognize(canvas, {}, { blocks: true })).data;
-  if (best.confidence >= 60 || best.text.replace(/\s/g, '').length < 40) return best; // good, or a picture with (almost) no text
+async function read(worker: Worker, canvas: HTMLCanvasElement): Promise<{ data: OcrResult; height: number }> {
+  let best = { data: (await worker.recognize(canvas, {}, { blocks: true })).data, height: canvas.height };
+  if (best.data.confidence >= 60 || best.data.text.replace(/\s/g, '').length < 40) return best; // good, or a picture with (almost) no text
   for (const deg of [180, 90, 270]) {
-    const d = (await worker.recognize(rotated(canvas, deg), {}, { blocks: true })).data;
-    if (d.confidence > best.confidence) best = d;
-    if (best.confidence >= 80) break;
+    const c = rotated(canvas, deg);
+    const data = (await worker.recognize(c, {}, { blocks: true })).data;
+    if (data.confidence > best.data.confidence) best = { data, height: c.height };
+    if (best.data.confidence >= 80) break;
   }
   return best;
 }
 
 /** Read pages in order (2 at a time on faster devices); onPage gets each page's paragraphs as soon as it is done. */
-export async function ocrPages(pdf: Pdf, pages: number[], onPage: (n: number, text: string) => Promise<void>, stopped: () => boolean) {
+export async function ocrPages(pdf: Pdf, pages: number[], onPage: (n: number, text: string, nums: number[]) => Promise<void>, stopped: () => boolean) {
   const queue = [...pages];
   const lanes = Math.min(queue.length, (navigator.hardwareConcurrency ?? 2) >= 4 ? 2 : 1);
   await Promise.all(Array.from({ length: lanes }, async () => {
@@ -56,9 +57,10 @@ export async function ocrPages(pdf: Pdf, pages: number[], onPage: (n: number, te
         ctx.fillRect(0, 0, canvas.width, canvas.height);
         await page.render({ canvas, canvasContext: ctx, viewport: vp }).promise;
         page.cleanup();
-        let data = await read(worker, canvas);
-        if (isKorean(data.text)) data = await read((korean ??= await makeWorker(['kor'])), canvas);
-        if (!stopped()) await onPage(n, ocrText(data.blocks ?? []));
+        let r = await read(worker, canvas);
+        if (isKorean(r.data.text)) r = await read((korean ??= await makeWorker(['kor'])), canvas);
+        const { text, nums } = ocrText(r.data.blocks ?? [], r.height);
+        if (!stopped()) await onPage(n, text, nums);
       }
     } finally {
       await worker.terminate();
@@ -81,7 +83,7 @@ export async function ocrImage(file: Blob): Promise<string> {
   img.close();
   const worker = await makeWorker();
   try {
-    return (await read(worker, canvas)).text.replace(/[ \t]+\n/g, '\n').trim();
+    return (await read(worker, canvas)).data.text.replace(/[ \t]+\n/g, '\n').trim();
   } finally {
     await worker.terminate();
   }

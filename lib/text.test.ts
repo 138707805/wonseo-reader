@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { toParagraphs, inkContrast, hiddenReason, searchPages, rankPages, chunkPages, stripZeroWidth, isKorean, questionWords, edgeRepeats, translateEstimate, fmtTokens, fmtUsd, splitQuiz, bestSentence, ocrText, needsOcr, brokenText } from './text.ts';
+import { toParagraphs, inkContrast, hiddenReason, searchPages, rankPages, chunkPages, stripZeroWidth, isKorean, questionWords, edgeRepeats, translateEstimate, fmtTokens, fmtUsd, splitQuiz, bestSentence, ocrText, needsOcr, brokenText, pageNumberIn, detectPageNumbers, fileForPrinted, printedLabel } from './text.ts';
 
 test('toParagraphs splits on big gaps and re-joins hyphens', () => {
   const out = toParagraphs([
@@ -134,15 +134,15 @@ test('questionWords drops quiz wording; bestSentence picks the matching sentence
 });
 
 test('ocrText: heading split off by size, lines joined across OCR blocks, hyphenation re-joined, junk dropped; needsOcr', () => {
-  const L = (text: string, y0: number, h: number, x1 = 1250, confidence = 90) => ({ text, confidence, bbox: { x0: 220, y1: y0 + h, x1 }, rowAttributes: { rowHeight: h, descenders: 10 } });
+  const L = (text: string, y0: number, h: number, x1 = 1250, confidence = 90) => ({ text, confidence, bbox: { x0: 220, y0, y1: y0 + h, x1 }, rowAttributes: { rowHeight: h, descenders: 10 } });
   const blocks = [{ paragraphs: [
     { lines: [L('Chapter 2. The Cell Factory', 277, 70, 1130), L('Ribosomes build proteins by read-', 461, 48), L('ing the genetic code.', 535, 48, 700)] },
     { lines: [L('Lysosomes break down worn-out parts of the cell', 680, 48)] },
     { lines: [L('and recycle them.', 755, 44, 700)] }, // the browser OCR puts a short last line in its own block
     { lines: [L('Golgi packages proteins.', 900, 48, 760), L('|~= ==|', 980, 48, 400, 12)] },
   ] }];
-  assert.equal(ocrText(blocks), 'Chapter 2. The Cell Factory\n\nRibosomes build proteins by reading the genetic code.\n\nLysosomes break down worn-out parts of the cell and recycle them.\n\nGolgi packages proteins.');
-  assert.equal(ocrText([]), '');
+  assert.equal(ocrText(blocks).text, 'Chapter 2. The Cell Factory\n\nRibosomes build proteins by reading the genetic code.\n\nLysosomes break down worn-out parts of the cell and recycle them.\n\nGolgi packages proteins.');
+  assert.equal(ocrText([]).text, '');
   assert.equal(needsOcr({ text: '' }), true);
   assert.equal(needsOcr({ text: '12' }), true);
   assert.equal(needsOcr({ text: '', ocr: true }), false);
@@ -157,4 +157,38 @@ test('brokenText: symbol soup from a font without a character map, but not formu
   assert.equal(brokenText('세포는 생명의 기본 단위이다. 모든 생물은 하나 이상의 세포로 이루어져 있다.'), false);
   assert.equal(needsOcr({ text: 'ÿþ€‚ƒ„…†‡ˆ‰Š‹ŒŽ‘’“”•–—˜™š›œžŸ¡¢£¤¥¦§¨©ª«¬' }), true);
   assert.equal(needsOcr({ text: 'ÿþ€‚ƒ„…†‡ˆ‰Š‹ŒŽ‘’“”•–—˜™š›œžŸ¡¢£¤¥¦§¨©ª«¬', ocr: true }), false);
+});
+
+test('pageNumberIn: header and footer numbers, not sentences', () => {
+  for (const [line, n] of [['12', 12], ['- 12 -', 12], ['Page 7', 7], ['(3)', 3], ['45쪽', 45], ['12 | Chapter 1 Thinking Like an Economist', 12],
+    ['Thinking Like an Economist   13', 13], ['CHAPTER 1 · 13', 13]] as const) assert.equal(pageNumberIn(line), n, line);
+  for (const line of ['1 See Mankiw (2021), chapter 1, for a fuller treatment of efficiency and specialization.', 'Chapter', 'PRINCIPLES OF MICROECONOMICS'])
+    assert.equal(pageNumberIn(line), null, line);
+});
+
+test('detectPageNumbers: runs, front matter, chapter numbers and footnotes ignored, gaps filled, spreads', () => {
+  // file pages: cover, contents (no numbers), then printed 1..7; p.5 is a chapter opener without a number;
+  // every page header also carries the chapter number 1, p.6 has a footnote mark 2 at the bottom
+  const cands = [[], [], [1], [2, 1], [3, 1], [], [5, 1, 2], [6, 1], [7, 1]];
+  assert.deepEqual(detectPageNumbers(cands).map(printedLabel), ['', '', '1', '2', '3', '4', '5', '6', '7']);
+  assert.deepEqual(detectPageNumbers([[12, 13], [14, 15], [16, 17]]).map(printedLabel), ['12–13', '14–15', '16–17']);
+  assert.deepEqual(detectPageNumbers([[3], [3], [3]]).map(printedLabel), ['', '', ''], 'a constant number is not a page number');
+  assert.deepEqual(detectPageNumbers([[9]]).map(printedLabel), [''], 'one number alone is not trusted');
+});
+
+test('fileForPrinted: exact page, spread, or nearest estimate', () => {
+  const p = detectPageNumbers([[], [], [1], [2], [3], [], [5]]);
+  assert.deepEqual(fileForPrinted(p, 4), { page: 6, exact: true });
+  assert.deepEqual(fileForPrinted(p, 1), { page: 3, exact: true });
+  assert.deepEqual(fileForPrinted(p, 9), { page: 7, exact: false }); // past the end: clamped
+  assert.deepEqual(fileForPrinted(detectPageNumbers([[12, 13], [14, 15]]), 15), { page: 2, exact: true });
+  assert.equal(fileForPrinted(detectPageNumbers([[], []]), 3), null);
+});
+
+test('ocrText: page numbers at the top or bottom become candidates and leave the text', () => {
+  const L = (text: string, y0: number) => ({ text, confidence: 90, bbox: { x0: 220, y0, y1: y0 + 40, x1: 1200 }, rowAttributes: { rowHeight: 40, descenders: 8 } });
+  const r = ocrText([{ paragraphs: [{ lines: [L('12 | Chapter 1 Basics', 40), L('Cells are the basic unit of life and every living', 400),
+    L('thing is made of one or more cells, as the cell', 450), L('theory states.', 500), L('- 12 -', 2780)] }] }], 2840);
+  assert.deepEqual(r.nums, [12, 12]);
+  assert.equal(r.text, '12 | Chapter 1 Basics\n\nCells are the basic unit of life and every living thing is made of one or more cells, as the cell theory states.');
 });

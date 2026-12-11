@@ -1,7 +1,9 @@
 // Books live only in this browser (IndexedDB): nothing is uploaded except the text sent for AI.
 
 export type Hidden = { text: string; reason: string; rect: number[] }; // rect at scale 1, top-left origin; [] for 한글 files
-export type Page = { text: string; hidden: Hidden[]; ocr?: boolean }; // ocr: text was read from the page image (scanned page)
+// ocr: text was read from the page image (scanned page). nums: numbers in its header/footer, from which the printed
+// page number is worked out (text.ts detectPageNumbers); missing on books added before that, which the reader then scans once.
+export type Page = { text: string; hidden: Hidden[]; ocr?: boolean; nums?: number[] };
 export type Book = {
   id: string; title: string; fileName: string; addedAt: number;
   pageCount: number; pages: Page[];

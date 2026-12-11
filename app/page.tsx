@@ -92,7 +92,7 @@ export default function Library() {
 
       {jobs.map((j) => (
         <div key={j.name} className="card" role="status">
-          {j.name}: {j.error ? <span className="error">{j.error}</span> : j.total ? `읽는 중 ${j.done}/${j.total}쪽 (숨은 글자 검사 포함)` : '여는 중…'}
+          {j.name}: {j.error ? <span className="error">{j.error}</span> : j.total ? `읽는 중 ${j.done}/${j.total}장 (숨은 글자 검사 포함)` : '여는 중…'}
           {j.error && <button className="link" style={{ marginLeft: 8 }} onClick={() => setJobs((js) => js.filter((x) => x.name !== j.name))}>닫기</button>}
         </div>
       ))}
@@ -108,7 +108,7 @@ export default function Library() {
               <strong>{book.title}</strong> <span className="muted">{hits.length}{hits.length === 20 ? '+' : ''}곳</span>
               <ul className="hits">
                 {hits.slice(0, 5).map((h, i) => (
-                  <li key={i}><Link href={`/book/${book.id}?p=${h.page}&q=${encodeURIComponent(query)}`}>p.{h.page}</Link> <span className="muted">{h.snippet}</span></li>
+                  <li key={i}><Link href={`/book/${book.id}?p=${h.page}&q=${encodeURIComponent(query)}`}>{h.page}장</Link> <span className="muted">{h.snippet}</span></li>
                 ))}
               </ul>
             </div>
@@ -129,17 +129,17 @@ export default function Library() {
               <article key={b.id} className="card book">
                 <h3><Link href={`/book/${b.id}?p=${last}`}>{b.title}</Link></h3>
                 <div className="row muted">
-                  <span>{b.pageCount}쪽{b.kind === 'hwp' && ' · 한글'}</span>
-                  {last > 1 && <span>· 이어 읽기 p.{last}</span>}
+                  <span>파일 {b.pageCount}장{b.kind === 'hwp' && ' · 한글'}</span>
+                  {last > 1 && <span>· 이어 읽기 {last}장</span>}
                 </div>
                 {est.pages > 0 && (
                   <p className="muted" style={{ margin: '6px 0 0' }}>
-                    전체 해석 예상({est.pages}쪽): 약 {fmtTokens(est.tokens)} 토큰 · Claude 약 {fmtUsd(est.claudeUsd)} · Groq 무료
+                    전체 해석 예상({est.pages}장): 약 {fmtTokens(est.tokens)} 토큰 · Claude 약 {fmtUsd(est.claudeUsd)} · Groq 무료
                   </p>
                 )}
                 <div className="row" style={{ marginTop: 8 }}>
                   {hidden > 0 && <span className="badge danger">숨은 글자 {hidden}곳</span>}
-                  {scanned > 0 && <span className="badge" title="책을 열면 이 기기에서 그림 속 글자를 읽습니다(무료, 파일은 올리지 않음)">스캔본: 글자 읽기 전 {scanned}쪽 · 열면 자동으로 읽음</span>}
+                  {scanned > 0 && <span className="badge" title="책을 열면 이 기기에서 그림 속 글자를 읽습니다(무료, 파일은 올리지 않음)">스캔본: 글자 읽기 전 {scanned}장 · 열면 자동으로 읽음</span>}
                   <button className="link" style={{ marginLeft: 'auto' }} onClick={() => remove(b)}>지우기</button>
                 </div>
               </article>

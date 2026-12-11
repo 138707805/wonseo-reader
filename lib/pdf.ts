@@ -2,7 +2,7 @@
 import * as pdfjs from 'pdfjs-dist';
 import type { TextItem } from 'pdfjs-dist/types/src/display/api';
 import type { Hidden, Page } from './db';
-import { edgeKey, edgeRepeats, hiddenReason, inkContrast, stripZeroWidth, toParagraphs, type Line } from './text';
+import { edgeKey, edgeRepeats, hiddenReason, inkContrast, pageNumberIn, stripZeroWidth, toParagraphs, type Line } from './text';
 
 pdfjs.GlobalWorkerOptions.workerSrc = new URL('pdfjs-dist/build/pdf.worker.min.mjs', import.meta.url).toString();
 
@@ -60,7 +60,28 @@ export async function readPages(pdf: Pdf, onProgress: (done: number) => void): P
   }
   // Drop running headers/footers and page numbers so they do not interrupt the text sent for translation.
   const repeats = edgeRepeats(raw.map((r) => r.lines));
-  return raw.map((r) => ({ text: toParagraphs(r.lines.filter((l) => !(l.edge && repeats.has(edgeKey(l.text))))), hidden: r.hidden }));
+  return raw.map((r) => ({ text: toParagraphs(r.lines.filter((l) => !(l.edge && repeats.has(edgeKey(l.text))))), hidden: r.hidden, nums: edgeNumbers(r.lines) }));
+}
+
+const edgeNumbers = (lines: { text: string; edge: boolean }[]) => lines.filter((l) => l.edge).map((l) => pageNumberIn(l.text)).filter((n) => n !== null);
+
+/** Header/footer number candidates of every page from the text layer alone (fast: nothing is drawn). For books added before page numbers. */
+export async function scanNumbers(pdf: Pdf): Promise<number[][]> {
+  const out: number[][] = [];
+  for (let n = 1; n <= pdf.numPages; n++) {
+    const page = await pdf.getPage(n);
+    const [, bottom, , top] = page.view;
+    const margin = (top - bottom) * 0.08;
+    const rows = new Map<number, string>(); // text items on the same baseline make one line
+    for (const it of (await page.getTextContent()).items) {
+      if (!('str' in it) || !it.str.trim()) continue;
+      const y = Math.round(it.transform[5]);
+      if (y > top - margin || y < bottom + margin) rows.set(y, `${rows.get(y) ?? ''} ${it.str}`);
+    }
+    out.push(edgeNumbers([...rows.values()].map((text) => ({ text, edge: true }))));
+    page.cleanup();
+  }
+  return out;
 }
 
 const running = new WeakMap<HTMLCanvasElement, { cancel(): void }>();
