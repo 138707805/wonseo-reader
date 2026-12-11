@@ -100,7 +100,8 @@ const TASKS: Record<string, string> = {
     'translation would use (names transliterated in Hangul). Skip ordinary words a dictionary translates one way (analyst, pandemic, team). Output only the list.',
   word:
     'The student picked a word or short phrase (inside <book>) while reading the sentence in <context>. Give its meaning as used in that sentence, ' +
-    'in Korean, on one short line: the meaning, then in parentheses the dictionary form and part of speech if they help. No example, no other text.',
+    'in Korean, on one short line in the form "뜻, 뜻 (품사)", e.g. for loom in "Losses loom larger": "크게 다가오다, 어렴풋이 나타나다 (동사)". ' +
+    'Give the dictionary form in the parentheses too if the word is inflected. Do not repeat the word or translate the sentence.',
   keywords:
     'The student asked a question (inside <question>) about a book that may be in English or Korean. Reply with only search keywords or short phrases likely to appear in the book, comma-separated: ' +
     'always 4-8 in English (translate Korean terms), then, if the question is in Korean, 2-4 in Korean.',
