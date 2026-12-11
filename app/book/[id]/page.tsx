@@ -485,7 +485,7 @@ export default function Reader() {
         </span>
         <div className="panes-switch row tabs" style={{ width: '100%', margin: 0 }}>
           <button aria-selected={pane === 'left'} onClick={() => setPane('left')}>원문</button>
-          <button aria-selected={pane === 'right'} onClick={() => setPane('right')}>해석·도구</button>
+          <button aria-selected={pane === 'right'} onClick={() => { setPane('right'); setSel(''); }}>해석·도구</button>
         </div>
       </header>
 
