@@ -80,7 +80,9 @@ const TASKS: Record<string, string> = {
     'Translate all of the book text into Korean, sentence by sentence: do not skip, shorten, summarize or add anything. ' +
     'It is one page taken from a PDF, so it may start or end in the middle of a sentence; translate those fragments as they are. ' +
     'Give exactly one Korean paragraph for each paragraph of the text (paragraphs are separated by blank lines), in the same order. ' +
-    'Keep numbers, footnote marks, formulas and names. Output only the translation, no notes.',
+    'Keep numbers, footnote marks, formulas and names. Output only the translation, no notes. ' +
+    'Use the plain written style (-다) throughout, as in a published Korean translation, and write only Korean Hangul ' +
+    '(plus the English terms kept in parentheses): never Japanese or Chinese characters.',
   explain:
     'The student selected a passage (inside <book>; <context> is the surrounding text). Give, in Korean: ' +
     '1) 해석: a faithful translation; 2) 핵심 어휘: key words or idioms with meanings; 3) 구문: a short note on any difficult grammar or structure. Be concise.',
