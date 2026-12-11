@@ -40,6 +40,8 @@ mark { background: var(--mark); color: inherit; }
 .pane { min-width: 0; }
 .original p { margin: 0 0 1em; font-family: Georgia, 'Times New Roman', serif; font-size: 17px; line-height: 1.75; }
 .translation p { margin: 0 0 1em; line-height: 1.8; }
+.pair { border-left: 3px solid #d8d2c4; padding-left: 10px; margin-bottom: 1.2em; }
+.translation .pair-src { margin: 0 0 4px; font-family: Georgia, serif; color: #6b6558; font-size: .92em; line-height: 1.5; }
 .tabs { display: flex; gap: 4px; flex-wrap: wrap; margin-bottom: 12px; }
 .tabs button[aria-selected=true] { background: var(--accent); color: #fff; border-color: var(--accent); }
 .page-img { position: relative; display: inline-block; max-width: 100%; }

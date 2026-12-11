@@ -1,8 +1,10 @@
 // Pure text helpers (no DOM) so they run under `node --test`.
 
-export type Line = { text: string; y: number; h: number };
+/** One text line of a PDF page. y grows upward; x/x1 are where it starts and ends (PDF units). */
+export type Line = { text: string; y: number; h: number; x?: number; x1?: number };
 
-const ZERO_WIDTH = /[​-‍⁠﻿­]/g;
+// Soft hyphens (U+00AD) are kept until paragraphs are built: at a line end they mark a hyphenated word.
+const ZERO_WIDTH = /[​-‍⁠﻿]/g;
 
 export function hasZeroWidth(s: string): boolean {
   return /[​-‍⁠﻿]/.test(s);
@@ -12,29 +14,52 @@ export function stripZeroWidth(s: string): string {
   return s.replace(ZERO_WIDTH, '');
 }
 
-/** Lines (top to bottom, PDF y grows upward) → paragraphs joined by blank lines. */
+/** Lines in reading order → paragraphs joined by blank lines. */
 export function toParagraphs(lines: Line[]): string {
   const ls = lines.filter((l) => l.text.trim());
   if (!ls.length) return '';
   const gaps = ls.slice(1).map((l, i) => ls[i].y - l.y).filter((g) => g > 0).sort((a, b) => a - b);
-  const typical = gaps.length ? gaps[Math.floor(gaps.length / 2)] : 0;
+  const typical = gaps.length ? gaps[Math.floor((gaps.length - 1) / 2)] : 0;
+  // Right edge of each line's column: where most same-size lines starting near it end (a wide title must not count).
+  const right = ls.map((l) => {
+    const ends = ls.filter((o) => Math.abs((o.x ?? 0) - (l.x ?? 0)) < 3 * l.h && Math.abs(o.h - l.h) < 0.2 * l.h).map((o) => o.x1 ?? 0).sort((a, b) => a - b);
+    return ends[Math.floor((ends.length - 1) * 0.75)];
+  });
   const paras: string[] = [];
   let cur = ls[0].text.trim();
   for (let i = 1; i < ls.length; i++) {
-    const gap = ls[i - 1].y - ls[i].y;
-    const t = ls[i].text.trim();
-    // New paragraph on a clearly bigger gap, or when the line jumps up (new column).
-    if (gap < 0 || (typical > 0 && gap > typical * 1.5)) {
+    const prev = ls[i - 1], l = ls[i];
+    const gap = prev.y - l.y;
+    const t = l.text.trim();
+    const hasX = prev.x !== undefined && l.x !== undefined && prev.x1 !== undefined;
+    const newPara =
+      (gap < 0 && !(/[^.!?:"”)]$/.test(cur) && /^[a-z]/.test(t))) || // jumped up: next column, unless a sentence carries over
+      (typical > 0 && gap > typical * 1.5) || // extra space between paragraphs
+      Math.abs(l.h - prev.h) > prev.h * 0.2 || // heading, caption or footnote size
+      (hasX && gap > 0 && l.x! - prev.x! > l.h * 0.8) || // first-line indent
+      (hasX && prev.x1! < right[i - 1] - Math.max(2 * prev.h, 0.2 * (right[i - 1] - prev.x!))); // previous line stopped short
+    if (newPara) {
       paras.push(cur);
       cur = t;
-    } else if (/[A-Za-z]-$/.test(cur) && /^[a-z]/.test(t)) {
+    } else if (/[A-Za-z][-‐­]$/.test(cur) && /^[a-z]/.test(t)) {
       cur = cur.slice(0, -1) + t; // re-join a hyphenated word
     } else {
       cur += ' ' + t;
     }
   }
   paras.push(cur);
-  return paras.map((p) => p.replace(/\s+/g, ' ')).join('\n\n');
+  return paras.map((p) => p.replace(/­/g, '').replace(/\s+/g, ' ')).join('\n\n');
+}
+
+export const edgeKey = (t: string) => t.replace(/\d+/g, '#').replace(/\s+/g, ' ').trim().toLowerCase();
+
+/** Running headers/footers and page numbers: keys of lines near the top or bottom edge that repeat across pages (digits ignored). */
+export function edgeRepeats(pages: { text: string; edge: boolean }[][]): Set<string> {
+  const count = new Map<string, number>();
+  for (const page of pages) for (const k of new Set(page.filter((l) => l.edge).map((l) => edgeKey(l.text)))) count.set(k, (count.get(k) ?? 0) + 1);
+  const out = new Set<string>();
+  for (const [k, n] of count) if (/^(page )?(#|[ivxlc]+)$/.test(k) || (n >= 3 && n >= pages.length * 0.4)) out.add(k);
+  return out;
 }
 
 /** Spread of luminance inside a rect of RGBA pixels; near 0 means no visible ink. */

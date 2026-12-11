@@ -11,6 +11,7 @@ import { EngineSelect } from '@/components/EngineSelect';
 
 type Tab = 'tr' | 'sum' | 'ask' | 'find' | 'hidden';
 const MAX_SUMMARY_PAGES = 60;
+const MAX_TRANSLATE_PAGES = 50; // one run; the free engine allows 100 requests per IP per day
 
 function Highlight({ text, q }: { text: string; q: string }) {
   if (q.trim().length < 2) return <>{text}</>;
@@ -31,6 +32,11 @@ export default function Reader() {
   const [query, setQuery] = useState('');
   const [auto, setAuto] = useState(false);
   const [tr, setTr] = useState<string | null>(null);
+  const [trRange, setTrRange] = useState({ from: 1, to: 1 });
+  const [pair, setPair] = useState(true);
+  const [collected, setCollected] = useState<{ p: number; t: string }[] | null>(null);
+  const stopRef = useRef(false);
+  const [bulk, setBulk] = useState(false);
   const [busy, setBusy] = useState('');
   const [err, setErr] = useState('');
   const [sum, setSum] = useState({ from: 1, to: 1, text: '' });
@@ -65,6 +71,8 @@ export default function Reader() {
       const q = params.get('q') ?? '';
       setPage(p); setJump(String(p)); setQuery(q); if (q) setTab('find');
       setSum({ from: p, to: Math.min(b.pageCount, p + 9), text: '' });
+      setTrRange({ from: p, to: b.pageCount });
+      setPair(localStorage.getItem('pairView') !== '0');
       setAuto(localStorage.getItem('autoTranslate') === '1');
       const file = b.kind === 'hwp' ? undefined : await get<Blob>('files', id);
       if (file) {
@@ -140,6 +148,47 @@ export default function Reader() {
       await put('cache', `${id}:tr:${p}`, t);
       if (pageRef.current === p) setTr(t); // ignore if the reader already moved on
     });
+  }
+
+  /** Translate a range page by page (cached pages are skipped), so the whole book can be read in Korean. */
+  function translateRange(from: number, to: number) {
+    const a = Math.max(1, Math.min(from, to)), b = Math.min(book!.pageCount, Math.max(from, to), a + MAX_TRANSLATE_PAGES - 1);
+    stopRef.current = false;
+    setCollected(null);
+    setBulk(true);
+    return run('해석할 쪽을 고르는 중…', async () => {
+      const todo: number[] = [];
+      for (let p = a; p <= b; p++) {
+        const text = book!.pages[p - 1].text;
+        if (text && !isKorean(text) && !(await get<string>('cache', `${id}:tr:${p}`))) todo.push(p);
+      }
+      for (const [i, p] of todo.entries()) {
+        if (stopRef.current) break;
+        setBusy(`해석하는 중… ${i + 1}/${todo.length}쪽 (p.${p})`);
+        const t = await ai('translate', { text: book!.pages[p - 1].text }, onWait);
+        await put('cache', `${id}:tr:${p}`, t);
+        if (pageRef.current === p) setTr(t);
+      }
+      await showCollected();
+    }).finally(() => setBulk(false));
+  }
+
+  async function showCollected() {
+    const out: { p: number; t: string }[] = [];
+    for (let p = 1; p <= book!.pageCount; p++) {
+      const t = await get<string>('cache', `${id}:tr:${p}`);
+      if (t) out.push({ p, t });
+    }
+    setCollected(out);
+  }
+
+  function download() {
+    const text = collected!.map(({ p, t }) => `── ${p}쪽 ──\n\n${t}`).join('\n\n');
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' }));
+    a.download = `${book!.title} 해석.txt`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000); // some browsers cancel a download whose URL is revoked at once
   }
 
   function summarize(from: number, to: number) {
@@ -268,7 +317,43 @@ export default function Reader() {
                 <button className="primary" onClick={translate} disabled={!!busy || !cur.text || korean}>{korean ? '한국어 쪽(해석 필요 없음)' : tr ? '다시 해석' : `${page}쪽 해석하기`}</button>
                 <label className="row muted"><input type="checkbox" checked={auto} onChange={(e) => { setAuto(e.target.checked); localStorage.setItem('autoTranslate', e.target.checked ? '1' : '0'); }} /> 쪽을 넘기면 자동 해석</label>
               </div>
-              {tr ? <div className="translation">{tr.split(/\n{2,}/).map((p, i) => <p key={i}>{p}</p>)}</div> : !busy && !korean && <p className="muted">아직 해석하지 않은 쪽입니다. 한 번 해석한 쪽은 저장되어 다시 열 때 바로 보입니다.</p>}
+              <div className="row">
+                <span className="muted">여러 쪽 해석</span>
+                <input type="number" min={1} max={book.pageCount} value={trRange.from} onChange={(e) => setTrRange({ ...trRange, from: Number(e.target.value) })} aria-label="해석 시작 쪽" style={{ width: 72 }} />
+                ~
+                <input type="number" min={1} max={book.pageCount} value={trRange.to} onChange={(e) => setTrRange({ ...trRange, to: Number(e.target.value) })} aria-label="해석 끝 쪽" style={{ width: 72 }} />
+                <button onClick={() => translateRange(trRange.from, trRange.to)} disabled={!!busy}>범위 해석</button>
+                {bulk && <button onClick={() => { stopRef.current = true; }}>중지</button>}
+                <button className="link" onClick={showCollected} disabled={!!busy}>해석 모아 보기</button>
+              </div>
+              <p className="muted">한 번에 최대 {MAX_TRANSLATE_PAGES}쪽, 이미 해석한 쪽은 건너뜁니다. Claude 한도를 다 쓰면 무료 엔진(Groq)으로 이어서 해석합니다.</p>
+              {tr ? (
+                <div className="translation">
+                  <label className="row muted"><input type="checkbox" checked={pair} onChange={(e) => { setPair(e.target.checked); localStorage.setItem('pairView', e.target.checked ? '1' : '0'); }} /> 원문 문단과 번갈아 보기</label>
+                  {(() => {
+                    const ko = tr.split(/\n{2,}/);
+                    if (pair && ko.length === paras.length) {
+                      return ko.map((t, i) => <div key={i} className="pair"><p className="pair-src" lang="en">{paras[i]}</p><p>{t}</p></div>);
+                    }
+                    return ko.map((t, i) => <p key={i}>{t}</p>);
+                  })()}
+                </div>
+              ) : !busy && !korean && <p className="muted">아직 해석하지 않은 쪽입니다. 한 번 해석한 쪽은 저장되어 다시 열 때 바로 보입니다.</p>}
+              {collected && (
+                <section className="card stack" aria-label="해석 모아 보기">
+                  <div className="row">
+                    <strong>해석한 쪽 {collected.length}/{book.pageCount}</strong>
+                    <button style={{ marginLeft: 'auto' }} onClick={download} disabled={!collected.length}>텍스트 파일로 저장</button>
+                    <button onClick={() => setCollected(null)}>닫기</button>
+                  </div>
+                  {collected.map(({ p, t }) => (
+                    <div key={p}>
+                      <button className="link" onClick={() => { go(p); setPane('left'); }}>{p}쪽</button>
+                      {t.split(/\n{2,}/).map((x, i) => <p key={i}>{x}</p>)}
+                    </div>
+                  ))}
+                </section>
+              )}
             </div>
           )}
 

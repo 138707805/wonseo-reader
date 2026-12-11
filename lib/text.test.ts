@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { toParagraphs, inkContrast, hiddenReason, searchPages, rankPages, chunkPages, stripZeroWidth, isKorean, questionWords } from './text.ts';
+import { toParagraphs, inkContrast, hiddenReason, searchPages, rankPages, chunkPages, stripZeroWidth, isKorean, questionWords, edgeRepeats } from './text.ts';
 
 test('toParagraphs splits on big gaps and re-joins hyphens', () => {
   const out = toParagraphs([
@@ -55,4 +55,49 @@ test('isKorean and questionWords handle Korean documents', () => {
 
 test('rankPages finds a match in a one-page book', () => {
   assert.deepEqual(rankPages(['육손이 66 66 66'], ['육손이'], 3), [0]);
+});
+
+test('toParagraphs: textbook layout (indent, short last line, heading size, U+2010 and soft hyphens)', () => {
+  const L = (text: string, y: number, x = 0, x1 = 300, h = 10) => ({ text, y, h, x, x1 });
+  const out = toParagraphs([
+    L('1.1 Scarcity and Choice', 720, 0, 150, 12),
+    L('Economists define opportunity cost as the micro‐', 700, 12),
+    L('economic value of the next best alter­', 688),
+    L('native that is forgone.', 676, 0, 120), // last line stops short
+    L('Firms compare returns on an investment', 664, 0), // no indent, but previous line was short
+    L('with the interest they could earn.', 652, 0, 200),
+    L('Governments weigh the benefits of', 640, 12), // indented first line
+    L('a new highway against schools.', 628),
+  ]);
+  assert.deepEqual(out.split('\n\n'), [
+    '1.1 Scarcity and Choice',
+    'Economists define opportunity cost as the microeconomic value of the next best alternative that is forgone.',
+    'Firms compare returns on an investment with the interest they could earn.',
+    'Governments weigh the benefits of a new highway against schools.',
+  ]);
+});
+
+test('edgeRepeats finds running headers and page numbers only at page edges', () => {
+  const page = (n: number) => [
+    { text: 'PRINCIPLES OF MICROECONOMICS', edge: true },
+    { text: `Body text ${n}`, edge: false },
+    { text: String(n), edge: true },
+  ];
+  const r = edgeRepeats([page(1), page(2), page(3), page(4)]);
+  assert.ok(r.has('principles of microeconomics') && r.has('#'));
+  assert.ok(!r.has('body text #'), 'body lines are never dropped');
+  assert.equal(edgeRepeats([[{ text: 'A one-off title', edge: true }]]).size, 0);
+});
+
+test('toParagraphs: a full-width title above a column does not split every column line', () => {
+  const L = (text: string, y: number, x1 = 250, x = 0) => ({ text, y, h: 10, x, x1 });
+  const out = toParagraphs([L('Chapter One Thinking Like an Economist Today', 740, 520), L('Scarcity forces choices and every', 700), L('choice has a cost that we call', 688), L('opportunity cost.', 676, 90)]);
+  assert.deepEqual(out.split('\n\n'), ['Chapter One Thinking Like an Economist Today', 'Scarcity forces choices and every choice has a cost that we call opportunity cost.']);
+});
+
+test('toParagraphs: one paragraph gap among few lines splits; a sentence carried into the next column does not', () => {
+  const L = (y: number, text: string, x = 72) => ({ y, h: 12, text, x, x1: x + 300 });
+  assert.equal(toParagraphs([L(720, 'One line'), L(704, 'two.'), L(660, 'New para.')]), 'One line two.\n\nNew para.');
+  assert.equal(toParagraphs([L(100, 'end of column ne-'), L(700, 'glect costs.', 320)]), 'end of column neglect costs.');
+  assert.equal(toParagraphs([L(100, 'Done.'), L(700, 'next part', 320)]), 'Done.\n\nnext part');
 });

@@ -55,7 +55,8 @@ for (let i = 0; ; i++) {
   await new Promise((r) => setTimeout(r, 500));
 }
 
-const browser = await chromium.launch();
+// A UTF-8 locale lets Chromium on Linux keep a Korean download name (containers often have none).
+const browser = await chromium.launch({ env: { ...process.env, LANG: 'C.UTF-8', LC_ALL: 'C.UTF-8' } });
 try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
   page.setDefaultTimeout(10000);
@@ -114,6 +115,18 @@ try {
   await page.getByRole('button', { name: '이전 쪽' }).click();
   await page.getByText('세포는 생명의 기본 단위입니다.').waitFor();
   assert.equal(sent.length, before);
+  assert.equal(await page.locator('.pair').count(), 2, 'original and Korean paragraphs side by side');
+
+  // Range translation skips cached pages; collected view and download.
+  await page.getByLabel('해석 시작 쪽').fill('1');
+  await page.getByLabel('해석 끝 쪽').fill('2');
+  await page.getByRole('button', { name: '범위 해석' }).click();
+  await page.getByText('해석한 쪽 2/2').waitFor();
+  assert.equal(sent.length - before, 1, 'only the untranslated page is sent');
+  const download = page.waitForEvent('download');
+  await page.getByRole('button', { name: '텍스트 파일로 저장' }).click();
+  assert.match((await download).suggestedFilename(), /해석\.txt$/);
+  await page.getByRole('region', { name: '해석 모아 보기' }).getByRole('button', { name: '닫기' }).click();
 
   // Find in book.
   await page.getByRole('tab', { name: '찾기' }).click();

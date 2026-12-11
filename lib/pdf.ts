@@ -2,7 +2,7 @@
 import * as pdfjs from 'pdfjs-dist';
 import type { TextItem } from 'pdfjs-dist/types/src/display/api';
 import type { Hidden, Page } from './db';
-import { hiddenReason, inkContrast, stripZeroWidth, toParagraphs, type Line } from './text';
+import { edgeKey, edgeRepeats, hiddenReason, inkContrast, stripZeroWidth, toParagraphs, type Line } from './text';
 
 pdfjs.GlobalWorkerOptions.workerSrc = new URL('pdfjs-dist/build/pdf.worker.min.mjs', import.meta.url).toString();
 
@@ -13,7 +13,7 @@ export type Pdf = Awaited<ReturnType<typeof openPdf>>;
 
 /** Extract visible text per page and find text a reader cannot see (white, tiny, covered, off-page). */
 export async function readPages(pdf: Pdf, onProgress: (done: number) => void): Promise<Page[]> {
-  const pages: Page[] = [];
+  const raw: { lines: (Line & { edge: boolean })[]; hidden: Hidden[] }[] = [];
   const canvas = document.createElement('canvas');
   const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
   for (let n = 1; n <= pdf.numPages; n++) {
@@ -27,6 +27,7 @@ export async function readPages(pdf: Pdf, onProgress: (done: number) => void): P
     const px = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
 
     const items = (await page.getTextContent()).items.filter((i): i is TextItem => 'str' in i);
+    const [, bottom, , top] = page.view;
     const lines: Line[] = [];
     const hidden: Hidden[] = [];
     let cur: Line | null = null;
@@ -46,16 +47,20 @@ export async function readPages(pdf: Pdf, onProgress: (done: number) => void): P
       }
       const str = stripZeroWidth(it.str);
       if (cur && Math.abs(cur.y - y) > fontH * 0.5 && str.trim()) { lines.push(cur); cur = null; }
-      if (!cur) cur = { text: '', y, h: fontH };
+      if (!cur) cur = { text: '', y, h: fontH, x, x1: x };
       cur.text += str;
+      if (str.trim()) { cur.x1 = Math.max(cur.x1!, x + it.width); cur.h = Math.max(cur.h, fontH); } // a leading superscript must not set the size
       if (it.hasEOL) { lines.push(cur); cur = null; }
     }
     if (cur) lines.push(cur);
-    pages.push({ text: toParagraphs(lines), hidden });
+    const margin = (top - bottom) * 0.08;
+    raw.push({ lines: lines.map((l) => ({ ...l, edge: l.y > top - margin || l.y < bottom + margin })), hidden });
     page.cleanup();
     onProgress(n);
   }
-  return pages;
+  // Drop running headers/footers and page numbers so they do not interrupt the text sent for translation.
+  const repeats = edgeRepeats(raw.map((r) => r.lines));
+  return raw.map((r) => ({ text: toParagraphs(r.lines.filter((l) => !(l.edge && repeats.has(edgeKey(l.text))))), hidden: r.hidden }));
 }
 
 const running = new WeakMap<HTMLCanvasElement, { cancel(): void }>();
