@@ -1,7 +1,7 @@
 // End-to-end check against `next start` with the AI route mocked (no key, no cost).
 // Usage: npm run build && npm run e2e [-- <screenshot dir>]
 import { spawn } from 'node:child_process';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
@@ -118,6 +118,7 @@ try {
       summarize: '- 세포는 생명의 기본 단위다 [p.1]\n- 광합성은 빛을 화학 에너지로 바꾼다 [p.2]',
       keywords: 'photosynthesis, light, energy',
       glossary: 'Mitochondria => 미토콘드리아\nPhotosynthesis => 광합성\nnot a glossary line',
+      word: '생산하다 (produce, 동사)\nextra line',
       ask: '광합성은 빛을 화학 에너지로 바꾸는 과정입니다 [#1 p.2]. 기회비용과도 연결됩니다 [#2 p.1].',
       explain: '1) 해석: 미토콘드리아는 세포의 에너지를 만든다.\n2) 핵심 어휘: **produce** 생산하다',
       quiz: '**정답:** b) mitochondria\n**근거:** "Mitochondria produce energy for the cell." [p.1]\n**설명:** 미토콘드리아가 세포의 에너지를 만듭니다.',
@@ -220,6 +221,91 @@ try {
   await page.getByRole('complementary', { name: '선택한 부분 해석' }).getByText('핵심 어휘').waitFor();
   await page.getByRole('button', { name: '닫기' }).click();
 
+  // Selection tools on page 1: highlight, vocabulary (meaning from the AI), quote with citation.
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: base });
+  const clip = () => page.evaluate(() => navigator.clipboard.readText());
+  const selectPart = (w) => page.evaluate((w) => { // select just these words in the original, as a reader would by dragging
+    const p = [...document.querySelectorAll('.original p')].find((e) => e.textContent.includes(w));
+    const walk = document.createTreeWalker(p, NodeFilter.SHOW_TEXT);
+    for (let n; (n = walk.nextNode());) {
+      const i = n.data.indexOf(w);
+      if (i >= 0) { const r = document.createRange(); r.setStart(n, i); r.setEnd(n, i + w.length); getSelection().removeAllRanges(); getSelection().addRange(r); return; }
+    }
+  }, w);
+  await page.getByLabel('파일 장 번호로 이동').fill('1');
+  await page.getByLabel('파일 장 번호로 이동').press('Enter');
+  await page.locator('.original p').filter({ hasText: 'Mitochondria produce' }).selectText();
+  await page.getByRole('button', { name: '형광펜' }).click();
+  await page.getByRole('status').filter({ hasText: '형광펜으로 칠했습니다' }).waitFor();
+  assert.equal(await page.locator('.original mark.hl').textContent(), 'Mitochondria produce energy for the cell.');
+  await selectPart('produce');
+  await page.getByRole('button', { name: '단어장' }).click();
+  await page.getByRole('status').filter({ hasText: '단어장에 넣었습니다: produce — 생산하다 (produce, 동사)' }).waitFor();
+  assert.deepEqual((({ task, text, context }) => ({ task, text, context }))(sent.findLast((b) => b.task === 'word')),
+    { task: 'word', text: 'produce', context: 'Mitochondria produce energy for the cell.' }, 'only the word and its sentence are sent');
+  await selectPart('basic unit of life');
+  await page.getByRole('button', { name: '인용 복사' }).click();
+  await page.getByRole('status').filter({ hasText: '쪽은 빼고 복사했습니다' }).waitFor();
+  assert.equal(await clip(), '"basic unit of life" ("Biology Basics", n.d.)', 'no author yet: the title stands in');
+
+  // Citation tab: DOI looked up at Crossref (mocked), edited, formatted, exported.
+  const crossref = [];
+  await page.route('https://api.crossref.org/**', (route) => {
+    crossref.push(route.request().url());
+    route.fulfill({ json: { message: { type: 'journal-article', title: ['Cells and Energy'], author: [{ given: 'Ann', family: 'Smith' }, { given: 'Bo', family: 'Lee' }],
+      issued: { 'date-parts': [[2020]] }, 'container-title': ['Journal of Biology'], volume: '12', issue: '3', page: '45-67', DOI: '10.1000/bio.2020.1' } } });
+  });
+  await page.getByRole('tab', { name: '인용' }).click();
+  assert.equal(await page.getByLabel('DOI 또는 ISBN').inputValue(), '', 'no DOI or ISBN in this file');
+  await page.getByLabel('DOI 또는 ISBN').fill('https://doi.org/10.1000/bio.2020.1');
+  await page.getByRole('button', { name: '서지 정보 가져오기' }).click();
+  await page.getByText('Crossref에서 가져와 저장했습니다').waitFor();
+  assert.equal(crossref[0], 'https://api.crossref.org/works/10.1000/bio.2020.1');
+  const ref = page.getByLabel('참고문헌');
+  assert.equal(await ref.textContent(), 'Smith, A., & Lee, B. (2020). Cells and Energy. Journal of Biology, 12(3), 45–67. https://doi.org/10.1000/bio.2020.1');
+  await page.getByRole('region', { name: '서지 정보' }).getByLabel('연도').fill('2021');
+  assert.match(await ref.textContent(), /^Smith, A\., & Lee, B\. \(2021\)/, 'edits show (and are saved) at once');
+  await page.getByLabel('인용 형식').selectOption('bibtex');
+  assert.match(await ref.textContent(), /^@article\{smith2021cells,/);
+  const bib = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'BibTeX 파일' }).click();
+  assert.equal((await bib).suggestedFilename(), 'smith2021cells.bib');
+  await page.getByLabel('인용 형식').selectOption('apa');
+  if (shots) await page.screenshot({ path: join(shots, '3b-cite.png') });
+  await selectPart('Mitochondria');
+  await page.getByRole('button', { name: '인용 복사' }).click();
+  await page.getByRole('status').filter({ hasText: '복사했습니다' }).waitFor();
+  assert.equal(await clip(), '"Mitochondria" (Smith & Lee, 2021)');
+
+  // Notes tab: a note on the highlight, Markdown export with the citation; flashcard review.
+  await page.getByRole('tab', { name: '메모' }).click();
+  await page.getByLabel('1장 메모').fill('세포의 발전소');
+  const md = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Markdown으로 저장' }).click();
+  assert.equal(readFileSync(await (await md).path(), 'utf8'),
+    '# Biology Basics — 형광펜·메모\n\n## 1장\n\n> Mitochondria produce energy for the cell.\n\n(Smith & Lee, 2021)\n\n세포의 발전소\n');
+  await page.getByText('오늘 복습할 카드 1개').waitFor();
+  await page.getByRole('button', { name: '복습 시작' }).click();
+  const card = page.getByRole('region', { name: '단어 카드' });
+  await card.getByText('produce', { exact: true }).waitFor();
+  await card.getByRole('button', { name: '뜻 보기' }).click();
+  await card.getByText('생산하다 (produce, 동사)').waitFor();
+  await card.getByRole('button', { name: '알았다' }).click();
+  await page.getByText('이번 복습을 마쳤습니다').waitFor();
+  await page.getByText('오늘 복습할 카드 0개').waitFor();
+  if (shots) await page.screenshot({ path: join(shots, '3c-notes.png') });
+
+  const bioUrl = page.url().split('?')[0];
+
+  // Search by meaning: a Korean query finds the English page; only the query is sent.
+  await page.getByRole('tab', { name: '찾기' }).click();
+  await page.getByLabel('이 책에서 찾기').fill('빛을 에너지로');
+  await page.getByRole('button', { name: '뜻으로 찾기' }).click();
+  const found = page.getByRole('region', { name: '뜻으로 찾은 장' });
+  await found.getByText('찾은 표현: photosynthesis, light, energy').waitFor();
+  assert.equal(await found.locator('li button').first().textContent(), '2장');
+  assert.deepEqual(sent.findLast((b) => b.task === 'keywords'), { task: 'keywords', engine: 'groq', question: '빛을 에너지로' });
+
   // Quiz: pasted questions are split, related pages show at once, then the AI answer with its page.
   await page.getByRole('tab', { name: '퀴즈' }).click();
   await page.getByLabel('퀴즈 문제').fill('1. Which organelle produces energy?\na) nucleus\nb) mitochondria\n2. 광합성이란?');
@@ -253,6 +339,16 @@ try {
   await page.getByRole('tab', { name: '질문' }).click();
   await page.getByRole('button', { name: '[#2 1장]' }).click();
   await page.getByText('Opportunity cost is the value').waitFor();
+
+  // All of it is kept in this browser.
+  await page.goto(bioUrl); // opened afresh
+  await page.locator('.original mark.hl').waitFor();
+  await page.getByRole('tab', { name: '메모' }).click();
+  assert.equal(await page.getByLabel('1장 메모').inputValue(), '세포의 발전소');
+  await page.getByText('단어장 1개').waitFor();
+  await page.getByRole('tab', { name: '인용' }).click();
+  assert.match(await page.getByLabel('참고문헌').textContent(), /^Smith, A\., & Lee, B\. \(2021\)/);
+
 
   // 한글 files: HWP and HWPX with white / tiny text (tests/fixtures).
   await page.getByRole('link', { name: '← 서재' }).click();
@@ -368,6 +464,10 @@ try {
   await page.locator('.original').getByText('Enzymes speed up chemical reactions.').waitFor();
   await valueIs('파일 장 번호로 이동', '6');
   assert.ok(!(await page.locator('.original').innerText()).match(/^\s*[1-6]\s*$/m), 'printed numbers are not reading text');
+  await page.locator('.original p').filter({ hasText: 'Enzymes speed up' }).selectText();
+  await page.getByRole('button', { name: '인용 복사' }).click();
+  await page.getByRole('status').filter({ hasText: '복사했습니다' }).waitFor();
+  assert.equal(await clip(), '"Enzymes speed up chemical reactions." ("Printed Reader", n.d., p. 4)', 'a quote cites the printed page (4), not the file page (6)');
   await page.getByRole('tab', { name: '퀴즈' }).click();
   await page.getByLabel('AI가 정답과 근거도 찾기').uncheck();
   await page.getByLabel('퀴즈 문제').fill('5쪽에서 무엇을 만드나?');

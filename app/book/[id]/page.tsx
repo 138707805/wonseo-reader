@@ -8,17 +8,25 @@ import { bestSentence, chunkPages, detectPageNumbers, fileForPrinted, fmtTokens,
 import type { Pdf } from '@/lib/pdf';
 import { Rich } from '@/components/Rich';
 import { EngineSelect } from '@/components/EngineSelect';
+import { CitePanel } from '@/components/CitePanel';
+import { NotesPanel } from '@/components/NotesPanel';
+import { quote, inText, type Meta, type Style } from '@/lib/cite';
+import { sentenceAround, type Note, type Word } from '@/lib/study';
+import { saveFile } from '@/lib/save';
 
-type Tab = 'tr' | 'sum' | 'ask' | 'quiz' | 'find' | 'hidden';
+type Tab = 'tr' | 'sum' | 'ask' | 'quiz' | 'find' | 'notes' | 'cite' | 'hidden';
 type QuizItem = { q: string; pages: number[]; sentence: string; answer?: string; err?: string };
 const MAX_SUMMARY_PAGES = 60;
 const MAX_QUIZ = 20;
 const MAX_TRANSLATE_PAGES = 50; // one run; the free engine allows 100 requests per IP per day
 
-function Highlight({ text, q }: { text: string; q: string }) {
-  if (q.trim().length < 2) return <>{text}</>;
-  const esc = q.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return <>{text.split(new RegExp(`(${esc})`, 'gi')).map((s, i) => (i % 2 ? <mark key={i}>{s}</mark> : s))}</>;
+/** The search word (yellow) and the student's highlights (green) in a paragraph; a highlight may span lines. */
+function Highlight({ text, q, marks = [] }: { text: string; q: string; marks?: string[] }) {
+  const qs = q.trim(), parts = [...new Set([...(qs.length > 1 ? [qs] : []), ...marks.flatMap((m) => m.split(/\n+/)).map((m) => m.trim()).filter((m) => m.length > 1)])];
+  if (!parts.length) return <>{text}</>;
+  const esc = (x: string) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+');
+  const re = new RegExp(`(${parts.sort((a, b) => b.length - a.length).map(esc).join('|')})`, 'gi');
+  return <>{text.split(re).map((s, i) => (i % 2 ? <mark key={i} className={s.toLowerCase() === qs.toLowerCase() ? undefined : 'hl'}>{s}</mark> : s))}</>;
 }
 
 export default function Reader() {
@@ -44,7 +52,19 @@ export default function Reader() {
   const [glossary, setGlossary] = useState<string | null>(null); // null: not made yet for this book
   const [glossaryEdit, setGlossaryEdit] = useState('');
   const [skipped, setSkipped] = useState('');
-  useEffect(() => { get<string>('cache', `${id}:glossary`).then((g) => { setGlossary(g ?? null); setGlossaryEdit(g ?? ''); }); }, [id]);
+  const [meta, setMeta] = useState<Meta | null | undefined>(); // undefined while loading; null: not entered yet
+  const [citeStyle, setCiteStyle] = useState<Style>('apa');
+  const [notes, setNotes] = useState<Note[]>([]);
+  const [words, setWords] = useState<Word[]>([]);
+  const [toast, setToast] = useState('');
+  const [meaning, setMeaning] = useState<{ q: string; words: string[]; hits: { page: number; sentence: string }[] } | null>(null);
+  useEffect(() => {
+    get<string>('cache', `${id}:glossary`).then((g) => { setGlossary(g ?? null); setGlossaryEdit(g ?? ''); });
+    get<Meta>('cache', `${id}:meta`).then((m) => setMeta(m ?? null));
+    get<Note[]>('cache', `${id}:notes`).then((n) => setNotes(n ?? []));
+    get<Word[]>('cache', `${id}:vocab`).then((w) => setWords(w ?? []));
+    setCiteStyle((localStorage.getItem('citeStyle') as Style) || 'apa');
+  }, [id]);
   const stopRef = useRef(false);
   const [bulk, setBulk] = useState(false);
   const [busy, setBusy] = useState('');
@@ -200,6 +220,7 @@ export default function Reader() {
 
   const cur = book.pages[page - 1];
   const paras = cur.text ? cur.text.split('\n\n') : [];
+  const marks = notes.filter((n) => n.page === page).map((n) => n.text);
   const korean = isKorean(cur.text);
   const hwp = book.kind === 'hwp';
   const onWait = (s: number) => setBusy(`AI 무료 한도 대기 중… ${s}초`);
@@ -207,6 +228,51 @@ export default function Reader() {
   async function run(label: string, fn: () => Promise<void>) {
     setBusy(label); setErr('');
     try { await fn(); } catch (e) { setErr((e as Error).message); } finally { setBusy(''); }
+  }
+
+  const saveMeta = (m: Meta) => { setMeta(m); put('cache', `${id}:meta`, m); };
+  const saveNotes = (n: Note[]) => { setNotes(n); put('cache', `${id}:notes`, n); };
+  const saveWords = (w: Word[]) => { setWords(w); put('cache', `${id}:vocab`, w); };
+  const flash = (t: string) => { setToast(t); setTimeout(() => setToast((x) => (x === t ? '' : x)), 6000); };
+  const clearSel = () => { setSel(''); getSelection()?.removeAllRanges(); };
+
+  // Citations use the printed page number: a file page number would point the reader to the wrong page.
+  const citeMeta: Meta = meta ?? { type: 'book', authors: [], title: book.title };
+  const printedOf = (p: number) => (printed[p - 1] ? printedLabel(printed[p - 1]) : undefined);
+  const citeAt = (p: number) => inText(citeMeta, citeStyle, printedOf(p));
+
+  function copyQuote(text: string, p: number) {
+    const q = quote(text, citeMeta, citeStyle, printedOf(p));
+    navigator.clipboard.writeText(q).then(() => {
+      flash(`복사했습니다: ${q.length > 90 ? `${q.slice(0, 90)}…` : q}${printedOf(p) ? '' : ' · 책에 인쇄된 쪽 번호를 찾지 못해 쪽은 빼고 복사했습니다.'}${meta?.authors.length ? '' : ' · \'인용\' 탭에 저자·연도를 넣으면 인용이 완성됩니다.'}`);
+      clearSel();
+    }, () => setErr('복사하지 못했습니다. 브라우저가 클립보드 쓰기를 막았을 수 있습니다.'));
+  }
+
+  function highlightSel() {
+    saveNotes([...notes, { at: Date.now(), page, text: sel }]);
+    clearSel();
+    flash('형광펜으로 칠했습니다. \'메모\' 탭에서 메모를 붙이거나 Markdown으로 저장할 수 있습니다.');
+  }
+
+  function wordSel() {
+    const w = sel.replace(/\s+/g, ' ').trim(), sentence = sentenceAround(cur.text, w), p = page;
+    run('단어 뜻을 찾는 중…', async () => {
+      const m = (await ai('word', { text: w, context: sentence }, onWait)).trim().split('\n')[0];
+      saveWords([...words.filter((x) => x.word.toLowerCase() !== w.toLowerCase()), { at: Date.now(), page: p, word: w, meaning: m, sentence, box: 0, due: 0 }]);
+      clearSel();
+      flash(`단어장에 넣었습니다: ${w} — ${m}`);
+    });
+  }
+
+  /** Search by meaning: the AI turns the query (any language) into words the book would use; pages are then ranked here. */
+  function meaningSearch() {
+    const q = query.trim();
+    run('뜻이 같은 말을 고르는 중…', async () => {
+      const kws = (await ai('keywords', { question: q }, onWait)).split(/[,\n]/).map((k) => k.trim()).filter(Boolean);
+      const all = [...kws, ...questionWords(q)], texts = book!.pages.map((p) => p.text);
+      setMeaning({ q, words: kws, hits: rankPages(texts, all, 10).map((i) => ({ page: i + 1, sentence: bestSentence(texts[i], all) })) });
+    });
   }
 
   /** The book's glossary, made once (from samples across the book) before its first translation, so terms stay the same. */
@@ -274,12 +340,7 @@ export default function Reader() {
   }
 
   function download() {
-    const text = collected!.map(({ p, t }) => `── ${at(p)} ──\n\n${t}`).join('\n\n');
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' }));
-    a.download = `${book!.title} 해석.txt`;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 10000); // some browsers cancel a download whose URL is revoked at once
+    saveFile(`${book!.title} 해석.txt`, collected!.map(({ p, t }) => `── ${at(p)} ──\n\n${t}`).join('\n\n'));
   }
 
   function summarize(from: number, to: number) {
@@ -448,10 +509,10 @@ export default function Reader() {
           {view === 'text' || hwp ? (
             <div ref={textRef} className="original" lang={korean ? 'ko' : 'en'}>
               {cur.ocr && paras.length > 0 && <p className="muted" lang="ko">스캔한 쪽이라 그림에서 읽은 글자입니다. 틀린 글자가 있을 수 있으니 중요한 곳은 &lsquo;원본 쪽 보기&rsquo;로 확인하세요.</p>}
-              {paras.length ? paras.map((p, i) => <p key={i}><Highlight text={p} q={tab === 'find' ? query : ''} /></p>) : (
+              {paras.length ? paras.map((p, i) => <p key={i}><Highlight text={p} q={tab === 'find' ? query : ''} marks={marks} /></p>) : (
                 <p className="muted" lang="ko">{hwp ? '이 쪽에는 글자가 없습니다(그림·도형만 있을 수 있음).' : ocr && !cur.ocr ? '스캔한 쪽입니다. 글자를 읽는 중이니 잠시 기다려 주세요…' : <>이 쪽에서 글자를 찾지 못했습니다(그림만 있는 쪽일 수 있음). &lsquo;원본 쪽 보기&rsquo;로 확인하세요.</>}</p>
               )}
-              <p className="muted" lang="ko">원문의 단어나 문장을 드래그해서 고르면 &lsquo;선택한 부분 해석&rsquo; 버튼이 나옵니다.</p>
+              <p className="muted" lang="ko">원문의 단어나 문장을 드래그해서 고르면 해석·인용 복사·형광펜·단어장 버튼이 나옵니다.</p>
             </div>
           ) : (
             <div ref={imgWrapRef} className="page-img">
@@ -473,7 +534,7 @@ export default function Reader() {
         <section className="pane right">
           <div className="row" style={{ marginBottom: 8 }}><EngineSelect /></div>
           <div className="tabs" role="tablist">
-            {([['tr', '해석'], ['sum', '요약'], ['ask', '질문'], ['quiz', '퀴즈'], ['find', '찾기'], ['hidden', `숨은 글자 ${allHidden.length}`]] as const).map(([t, label]) => (
+            {([['tr', '해석'], ['sum', '요약'], ['ask', '질문'], ['quiz', '퀴즈'], ['find', '찾기'], ['notes', `메모 ${notes.length + words.length || ''}`.trim()], ['cite', '인용'], ['hidden', `숨은 글자 ${allHidden.length}`]] as const).map(([t, label]) => (
               <button key={t} role="tab" aria-selected={tab === t} onClick={() => setTab(t)}>{label}</button>
             ))}
           </div>
@@ -610,14 +671,39 @@ export default function Reader() {
 
           {tab === 'find' && (
             <div className="stack">
-              <input type="search" style={{ width: '100%' }} placeholder="이 책에서 찾기 (단어·구절)" value={query} onChange={(e) => setQuery(e.target.value)} aria-label="이 책에서 찾기" autoFocus />
-              {query.trim().length > 1 && <p className="muted">{hits.length}{hits.length === 200 ? '+' : ''}곳</p>}
+              <form className="row" onSubmit={(e) => { e.preventDefault(); if (query.trim().length > 1) meaningSearch(); }}>
+                <input type="search" style={{ flex: 1, minWidth: 0 }} placeholder="이 책에서 찾기 (단어·구절, 한국어로 뜻도 가능)" value={query} onChange={(e) => setQuery(e.target.value)} aria-label="이 책에서 찾기" autoFocus />
+                <button disabled={query.trim().length < 2 || !!busy}>뜻으로 찾기</button>
+              </form>
+              <p className="muted">글자가 똑같은 곳은 바로 나옵니다. &lsquo;뜻으로 찾기&rsquo;는 AI가 같은 뜻의 영어·한국어 표현으로 바꿔 관련된 장을 찾습니다(보내는 것은 찾는 말뿐).</p>
+              {meaning?.q === query.trim() && (
+                <section className="card stack" aria-label="뜻으로 찾은 장">
+                  <p className="muted">찾은 표현: {meaning.words.join(', ')}</p>
+                  {meaning.hits.length ? (
+                    <ul className="hits">
+                      {meaning.hits.map((h) => (
+                        <li key={h.page}><button className="link" onClick={() => { go(h.page); setPane('left'); setView('text'); }}>{at(h.page)}</button> <span className="muted">{h.sentence.slice(0, 220)}</span></li>
+                      ))}
+                    </ul>
+                  ) : <p>관련된 장을 찾지 못했습니다. 다른 말로 찾아 보세요.</p>}
+                </section>
+              )}
+              {query.trim().length > 1 && <p className="muted">글자가 같은 곳 {hits.length}{hits.length === 200 ? '+' : ''}곳</p>}
               <ul className="hits">
                 {hits.map((h, i) => (
                   <li key={i}><button className="link" onClick={() => { go(h.page); setPane('left'); setView('text'); }}>{at(h.page)}</button> <span className="muted"><Highlight text={h.snippet} q={query} /></span></li>
                 ))}
               </ul>
             </div>
+          )}
+
+          {tab === 'notes' && (
+            <NotesPanel title={book.title} notes={notes} onNotes={saveNotes} words={words} onWords={saveWords} label={at}
+              go={(p) => { go(p); setPane('left'); setView('text'); }} cite={citeAt} copyQuote={copyQuote} />
+          )}
+
+          {tab === 'cite' && meta !== undefined && (
+            <CitePanel book={book} meta={meta} onSave={saveMeta} style={citeStyle} onStyle={(s) => { setCiteStyle(s); localStorage.setItem('citeStyle', s); }} />
           )}
 
           {tab === 'hidden' && (
@@ -638,7 +724,15 @@ export default function Reader() {
         </section>
       </div>
 
-      {sel && !explain && <button className="primary selbar" onMouseDown={(e) => e.preventDefault()} onClick={explainSel} disabled={!!busy}>선택한 부분 해석: &ldquo;{sel.length > 30 ? sel.slice(0, 30) + "…" : sel}&rdquo;</button>}
+      {sel && !explain && (
+        <div className="selbar" role="toolbar" aria-label="선택한 부분" onMouseDown={(e) => e.preventDefault()}>
+          <button className="primary" onClick={explainSel} disabled={!!busy}>선택한 부분 해석: &ldquo;{sel.length > 30 ? sel.slice(0, 30) + "…" : sel}&rdquo;</button>
+          <button onClick={() => copyQuote(sel, page)}>인용 복사</button>
+          <button onClick={highlightSel}>형광펜</button>
+          {sel.length <= 60 && sel.trim().split(/\s+/).length <= 6 && <button onClick={wordSel} disabled={!!busy}>단어장</button>}
+        </div>
+      )}
+      {toast && <p className="toast" role="status">{toast}</p>}
       {explain && (
         <aside className="sheet" aria-label="선택한 부분 해석">
           <div className="row"><strong lang="en" style={{ fontFamily: 'Georgia, serif' }}>&ldquo;{explain.src.slice(0, 200)}&rdquo;</strong><button style={{ marginLeft: 'auto' }} onClick={() => setExplain(null)}>닫기</button></div>
