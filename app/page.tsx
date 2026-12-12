@@ -48,7 +48,7 @@ export default function Library() {
           await put('books', id, { id, title, fileName: file.name, addedAt: Date.now(), pageCount: pages.length, pages, kind: 'hwp', size: file.size } satisfies Book);
         } else {
           if (!/\.pdf$/i.test(file.name) && file.type !== 'application/pdf') throw new Error('PDF나 한글(HWP·HWPX) 파일만 넣을 수 있습니다.');
-          const { openPdf, readPages } = await import('@/lib/pdf');
+          const { openPdf, readPages, TEXT_VERSION } = await import('@/lib/pdf');
           const pdf = await openPdf(await file.arrayBuffer());
           const s = same(pdf.numPages);
           if (s) {
@@ -61,7 +61,7 @@ export default function Library() {
           update({ total: pdf.numPages });
           const pages = await readPages(pdf, (done) => update({ done }));
           await put('files', id, file);
-          await put('books', id, { id, title, fileName: file.name, addedAt: Date.now(), pageCount: pdf.numPages, pages, kind: 'pdf', size: file.size } satisfies Book);
+          await put('books', id, { id, title, fileName: file.name, addedAt: Date.now(), pageCount: pdf.numPages, pages, kind: 'pdf', size: file.size, textVersion: TEXT_VERSION } satisfies Book);
           await pdf.loadingTask.destroy();
         }
         setJobs((js) => js.filter((j) => j.name !== file.name));

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { toParagraphs, inkContrast, hiddenReason, searchPages, rankPages, chunkPages, sections, stripZeroWidth, isKorean, questionWords, edgeRepeats, translateEstimate, fmtTokens, fmtUsd, splitQuiz, bestSentence, ocrText, needsOcr, brokenText, pageNumberIn, detectPageNumbers, fileForPrinted, printedLabel, columnOrder, pageKind, parseGlossary, glossaryFor, glossarySample, pageEdges, groupLines, isMathLine, formulaBlocks, withFormulas, protectFormulas, untag } from './text.ts';
+import { toParagraphs, inkContrast, hiddenReason, searchPages, rankPages, chunkPages, sections, stripZeroWidth, isKorean, questionWords, edgeRepeats, translateEstimate, fmtTokens, fmtUsd, splitQuiz, bestSentence, ocrText, needsOcr, brokenText, pageNumberIn, detectPageNumbers, fileForPrinted, printedLabel, columnOrder, pageKind, parseGlossary, glossaryFor, glossarySample, pageEdges, groupLines, isMathLine, formulaBlocks, joinFormulas, withFormulas, protectFormulas, untag } from './text.ts';
 
 test('toParagraphs splits on big gaps and re-joins hyphens', () => {
   const out = toParagraphs([
@@ -240,9 +240,46 @@ test('glossary: parse, pick the terms on a page, sample the book; page edges for
 test('groupLines keeps a superscript on its line and drops hidden items but keeps their line break', () => {
   const bit = (str: string, x: number, y: number, h = 10, eol = false, skip = false) => ({ str, x, y, w: str.length * 5, h, eol, skip });
   const ls = groupLines([bit('E = mc', 72, 700), bit('2', 102, 704, 7, true), bit('secret', 72, 680, 10, true, true), bit('Next line', 72, 680, 10, true)]);
-  assert.deepEqual(ls.map((l) => l.text), ['E = mc2', 'Next line']);
+  assert.deepEqual(ls.map((l) => l.text), ['E = mc²', 'Next line']);
   assert.equal(ls[0].hi, 711, 'the superscript raises the top of the line');
   assert.equal(ls[0].lo, 700);
+});
+
+test('groupLines writes scripts and small fractions in a sentence as one line (items from a typeset paper)', () => {
+  const b = (str: string, x: number, y: number, w: number, h = 11, eol = false) => ({ str, x, y, w, h, eol });
+  const text = (bits: ReturnType<typeof b>[]) => groupLines(bits).map((l) => l.text);
+  // pdf.js puts a line break mark before the lower half of ½: the sentence must not break there
+  assert.deepEqual(text([b('of energy', 70.9, 557.3, 43.7), b(' ', 114.6, 557.3, 4.8), b('1', 119.4, 561.6, 4.4, 7.7), b('', 119.4, 553.5, 0, 7.7, true), b('2', 119.4, 553.5, 4.4, 7.7),
+    b(' ', 123.8, 553.5, 1.1, 7.7), b('𝐿', 124.9, 557.3, 7.5), b(' ', 132.4, 557.3, 3.7), b('measured', 136.1, 557.3, 40, 11, true), b('opposite', 70.9, 542.6, 40)]),
+  ['of energy ¹⁄₂ 𝐿 measured', 'opposite'], 'a break mark followed by the next line still breaks');
+  assert.deepEqual(text([b('𝐸', 70.9, 586.6, 8.1), b('0', 79, 583.9, 4.4, 7.7), b('. Let the energy', 84, 586.6, 70)]), ['𝐸₀. Let the energy']);
+  assert.deepEqual(text([b('𝐿', 175.5, 748.8, 7.5), b('/', 183, 748.8, 5.5), b('𝑉', 188.5, 748.8, 6.4), b(' ', 195, 748.8, 2.4), b('2', 197.3, 752.8, 4.4, 7.7), b('. The fact', 202.3, 748.8, 40)]),
+    ['𝐿/𝑉². The fact'], 'the spacing before an exponent is not a space');
+  assert.deepEqual(text([b('1', 283.7, 665.7, 5.5), b(' ', 289.2, 665.7, 2.4), b('−', 291.6, 665.7, 8.6), b(' ', 300.2, 665.7, 4.8), b('𝑣', 305, 670.1, 4.4, 7.7), b('', 303.7, 661.9, 0, 7.7, true),
+    b('𝑉', 303.7, 661.9, 5.2, 7.7), b(' ', 308.9, 661.9, 4.6, 7.7), b('cos', 313.5, 665.7, 14.7), b(' ', 328.2, 665.7, 1.8), b('𝜑', 330.1, 665.7, 7.2)]), ['1 − 𝑣/𝑉 cos 𝜑']);
+  assert.deepEqual(text([b('√', 288.9, 647.6, 11), b('1', 299.9, 646.8, 5.5), b(' ', 305.4, 646.8, 2.4), b('−', 307.8, 646.8, 8.6), b(' ', 316.4, 646.8, 4.8), b('𝑣', 321.2, 651.1, 4.4, 7.7),
+    b('2', 325.6, 653.3, 3.7, 5.5), b('', 319.9, 642.8, 0, 7.7, true), b('𝑉', 319.9, 642.8, 5.2, 7.7), b(' ', 325.1, 642.8, 1.6, 7.7), b('2', 326.8, 645.1, 3.7, 5.5)]), ['√1 − 𝑣²/𝑉²'], 'an exponent inside a small fraction');
+  assert.deepEqual(text([b('Aldactone', 70, 500, 45, 10), b('®', 115, 504, 5, 7), b(' and H', 120, 500, 30, 10), b('+', 150, 504, 5, 7), b(' and x', 155, 500, 25, 10), b('n', 180, 504, 4, 7)]),
+    ['Aldactone® and H⁺ and xⁿ'], 'a raised mark stays as it is');
+  assert.deepEqual(text([b('Big', 99, 540.8, 177.8, 116), b('Small', 98.6, 495.2, 31.7, 12)]), ['BigSmall'], 'small text set under a big word is not its subscript');
+});
+
+test('formulaBlocks: an integral with its limits and a sum is one picture; two numbered equations close together stay two', () => {
+  const l = (text: string, y: number, x: number, x1: number, h = 11, lo = y, hi = y + h) => ({ text, y, h, x, x1, lo, hi });
+  const eq8 = [l('∫', 669.9, 214, 225), l('∞', 682.1, 225, 234, 7.7), l('0', 658.2, 220, 225, 7.7), l('𝑒^(−𝑥²)d𝑥 =', 669.9, 236, 283, 11, 669.9, 682.2), l('√', 685.2, 287, 296),
+    l('𝜋', 677.3, 296, 303), l('2 ', 662.3, 292, 298), l(', ∑', 669.9, 304, 334), l('∞', 682.6, 322, 330, 7.7), l('𝑛=1', 658, 318, 334, 7.7), l('1', 677.3, 340, 346), l('𝑛² ', 662.3, 337, 348),
+    l('= ', 669.9, 353, 361), l('𝜋²', 677.3, 365, 376), l('6 ', 662.3, 368, 374), l('.  (8)', 669.9, 378, 524)];
+  const lines = [l('The mass of a body is a measure of its energy content.', 714.2, 71, 332), l('For a check of a different kind, the Gaussian integral gives', 699.6, 71, 332), ...eq8,
+    l('which closes the paper.', 640, 71, 180), l('The end.', 625.4, 71, 120)];
+  const fs = formulaBlocks(lines);
+  assert.deepEqual(fs.map((f) => f.lines), [eq8.map((x) => x.text)]);
+  const page = toParagraphs(joinFormulas(lines));
+  assert.deepEqual(withFormulas(page.split('\n\n'), fs).flat(), ['The mass of a body is a measure of its energy content. For a check of a different kind, the Gaussian integral gives', 0,
+    'which closes the paper.', 'The end.'], `the formula's pieces stay together, so they are never cut into paragraphs of their own: ${page}`);
+  assert.equal(protectFormulas(page, fs).text.split('⟦F1⟧').length, 2, 'one marker for the AI');
+  const two = [l('𝐸₀ = 𝐸₁ + ', 500.2, 247, 299, 11, 497.5), l('1', 507.7, 302, 308), l('2', 492.7, 302, 308), l('𝐿,  (2)', 500.2, 338, 524),
+    l('𝐻₀ = 𝐻₁ + ', 463.5, 147, 200, 11, 460.8), l('1 − 𝑣/𝑉 cos 𝜑', 471.8, 219, 273, 11, 471.8, 483.8), l('√1 − 𝑣²/𝑉²', 453.7, 224, 266, 11, 448.9), l('.  (3)', 463.5, 445, 524)];
+  assert.deepEqual(formulaBlocks(two).map((f) => f.lines.at(-1)), ['𝐿,  (2)', '.  (3)']);
 });
 
 test('isMathLine: display formulas, not prose that mentions one', () => {

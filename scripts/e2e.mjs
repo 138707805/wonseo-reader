@@ -635,7 +635,7 @@ try {
   await page.getByRole('button', { name: '1장 해석하기' }).click();
   await page.locator('.translation button.formula').waitFor();
   const trAsk = sent.slice(sentBefore).find((b) => b.task === 'translate');
-  assert.ok(trAsk.text.includes('⟦F1⟧ because C') && !trAsk.text.includes('K0'), `the AI gets a marker, not the formula: ${JSON.stringify(trAsk.text)}`);
+  assert.ok(trAsk.text.includes('so we can put:\n\n⟦F1⟧\n\nbecause C') && !trAsk.text.includes('K0'), `the AI gets a marker, not the formula: ${JSON.stringify(trAsk.text)}`);
   const fKo = await page.locator('.translation').innerText();
   assert.ok(fKo.includes('번역: ') && !fKo.includes('K0 + C') && !fKo.includes('⟦'));
   assert.equal(await page.locator('.col-head .note').count(), 0, 'every formula made it into the translation');
@@ -655,6 +655,48 @@ try {
   await page.getByRole('button', { name: '다시 해석' }).click();
   await page.locator('.translation button.formula').waitFor();
   assert.equal(await page.locator('.col-head .note').count(), 0);
+  await page.getByRole('link', { name: '← 서재' }).click();
+
+  // A typeset paper full of maths: each display equation is one picture with all its pieces (fractions, roots, braces, an
+  // integral's limits) and none of them is left as text; scripts and a small fraction in a sentence read in one line.
+  await page.locator('input[type=file][accept*=pdf]').setInputFiles('tests/fixtures/math-paper.pdf');
+  await page.getByRole('link', { name: 'math-paper' }).click();
+  const mathF = page.locator('.original .formula');
+  await mathF.nth(6).waitFor({ timeout: 30000 });
+  assert.equal(await mathF.count(), 7, 'seven equations on page 1, seven pictures');
+  const mText = await page.locator('.original').innerText();
+  assert.ok(mText.includes('of energy ¹⁄₂ 𝐿 measured') && mText.includes('be 𝐸₀. Let') && mText.includes('𝐸₁ or 𝐻₁'), `scripts in a sentence: ${mText}`);
+  assert.ok(!/√|\{\$|\$&|\(\*|cos 𝜑/.test(mText), `no piece of a formula left as text: ${mText}`);
+  const mFrom = sent.length;
+  await page.getByRole('button', { name: '1장 해석하기' }).click();
+  await page.locator('.translation .formula').nth(6).waitFor();
+  const mAsk = sent.slice(mFrom).find((b) => b.task === 'translate').text;
+  assert.deepEqual(mAsk.match(/⟦F\d⟧/g), ['⟦F1⟧', '⟦F2⟧', '⟦F3⟧', '⟦F4⟧', '⟦F5⟧', '⟦F6⟧', '⟦F7⟧'], `one marker per equation, nothing of it as text: ${mAsk}`);
+  assert.ok(!/√|cos/.test(mAsk), mAsk);
+  // A book added before this way of reading: its text is read again once (the PDF's text layer, nothing sent anywhere).
+  await page.evaluate(async () => {
+    const db = await new Promise((ok) => { const q = indexedDB.open('wonseo-reader', 1); q.onsuccess = () => ok(q.result); });
+    const id = location.pathname.split('/').pop(), st = () => db.transaction('books', 'readwrite').objectStore('books');
+    const b = await new Promise((ok) => { const r = st().get(id); r.onsuccess = () => ok(r.result); });
+    delete b.textVersion; b.pages[0].text = b.pages[0].text.replace('¹⁄₂', '1\n\n2');
+    await new Promise((ok) => { const r = st().put(b, id); r.onsuccess = ok; });
+  });
+  await page.reload();
+  await page.locator('.original').getByText('of energy ¹⁄₂ 𝐿 measured').waitFor();
+  assert.equal(await page.evaluate(async () => {
+    const db = await new Promise((ok) => { const q = indexedDB.open('wonseo-reader', 1); q.onsuccess = () => ok(q.result); });
+    return new Promise((ok) => { const r = db.transaction('books').objectStore('books').get(location.pathname.split('/').pop()); r.onsuccess = () => ok(r.result.textVersion); });
+  }), 2);
+  // The scroll view shows the same pictures, in the original and in the translation.
+  await openMenu('보기');
+  await page.getByRole('button', { name: '이어서 스크롤', exact: true }).click();
+  await page.locator('#pg-1 .src .formula').nth(6).waitFor({ timeout: 20000 });
+  await page.locator('#pg-2 .src .formula').first().waitFor();
+  assert.ok(!/√|cos 𝜑/.test(await page.locator('#pg-1').innerText()));
+  assert.equal(await page.locator('#pg-1 .ko .formula, #pg-1 .pair.one .formula').count(), 7, 'the translation has the same pictures (shown once where a row is only the formula)');
+  if (shots) await page.screenshot({ path: join(shots, '7e-math-scroll.png') });
+  await openMenu('보기');
+  await page.getByRole('button', { name: '장씩 넘기기', exact: true }).click();
   await page.getByRole('link', { name: '← 서재' }).click();
 
   // 이어서 스크롤: pages one after another, each original paragraph beside its translation, a summary card at the start of

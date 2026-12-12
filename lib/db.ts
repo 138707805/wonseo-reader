@@ -9,6 +9,7 @@ export type Book = {
   pageCount: number; pages: Page[];
   kind?: 'pdf' | 'hwp'; // missing on books saved before 한글 support: PDF
   size?: number; // file bytes; missing on books saved before re-adding was checked
+  textVersion?: number; // how its PDF text was read (pdf.ts TEXT_VERSION); an older book's text is read again once
 };
 
 type Store = 'books' | 'files' | 'cache';

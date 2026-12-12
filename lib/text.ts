@@ -17,26 +17,117 @@ export function stripZeroWidth(s: string): string {
 /** A text-layer item: baseline at (x, y), w wide, h high (PDF units); eol: a line break follows; skip: hidden text (only its line break counts). */
 export type Bit = { str: string; x: number; y: number; w: number; h: number; eol: boolean; skip?: boolean };
 
-/** Text items in drawing order → lines. Shared by the import and the formula scan so both see the same line text. */
-export function groupLines(items: Bit[]): Line[] {
-  const lines: Line[] = [];
-  let cur: Line | null = null;
-  for (const it of items) {
-    if (it.skip) { if (it.eol && cur) { lines.push(cur); cur = null; } continue; }
-    const str = stripZeroWidth(it.str), { x, y, h } = it;
-    // Same row but far to the right: a column gutter (or a page number set far right); columnOrder decides which.
-    const gutter: boolean = !!cur && !!str.trim() && Math.abs(cur.y - y) <= h * 0.5 && x - cur.x1! > h * 2.5;
-    if (cur && ((Math.abs(cur.y - y) > Math.max(h, cur.h) * 0.5 && str.trim()) || gutter)) { lines.push(cur); cur = null; } // a small raised or lowered item (super/subscript) stays
-    if (!cur) cur = { text: '', y, h, x, x1: x, lo: y, hi: y + h, ...(gutter ? { split: true } : {}) };
-    cur.text += str;
-    if (str.trim()) { // a leading superscript must not set the size
-      cur.x1 = Math.max(cur.x1!, x + it.w); cur.h = Math.max(cur.h, h);
-      cur.lo = Math.min(cur.lo!, y); cur.hi = Math.max(cur.hi!, y + h);
-    }
-    if (it.eol) { lines.push(cur); cur = null; }
+// Small raised or lowered text as Unicode where it exists (E₀, v², ¹⁄₂), else ^(…) / _(…), so a formula in a sentence reads
+// as one, not as "E0" or a fraction split over two lines. Math italic letters (𝑛, 𝑖) are looked up as plain letters.
+const SUP: Record<string, string> = { ...Object.fromEntries([...'0123456789'].map((d, i) => [d, '⁰¹²³⁴⁵⁶⁷⁸⁹'[i]])), '+': '⁺', '−': '⁻', '-': '⁻', '–': '⁻', '=': '⁼', '(': '⁽', ')': '⁾', n: 'ⁿ', i: 'ⁱ', '′': '′', '″': '″', '∗': '∗', '*': '*' };
+const SUB: Record<string, string> = { ...Object.fromEntries([...'0123456789'].map((d, i) => [d, '₀₁₂₃₄₅₆₇₈₉'[i]])), '+': '₊', '−': '₋', '-': '₋', '–': '₋', '=': '₌', '(': '₍', ')': '₎',
+  ...Object.fromEntries([...'aeoxhklmnpstijruv'].map((c, i) => [c, 'ₐₑₒₓₕₖₗₘₙₚₛₜᵢⱼᵣᵤᵥ'[i]])) };
+for (const m of [SUP, SUB]) for (const v of Object.values(m)) m[v] = v; // already raised or lowered (a nested 𝑣²)
+const plain = (c: string) => {
+  const cp = c.codePointAt(0)!;
+  return cp >= 0x1d434 && cp <= 0x1d467 ? String.fromCharCode(cp < 0x1d44e ? 65 + cp - 0x1d434 : 97 + cp - 0x1d44e) : cp === 0x210e ? 'h' : c;
+};
+function script(t: string, up: boolean): string {
+  const m = up ? SUP : SUB, cs = [...t.replace(/\s+/g, '')], out = cs.map((c) => m[c] ?? m[plain(c)]);
+  if (!out.every(Boolean) && !/[\p{L}\p{N}]/u.test(t)) return t; // a mark set small and high (®, †) reads as it is
+  return out.every(Boolean) ? out.join('') : `${up ? '^' : '_'}${cs.length === 1 ? t : `(${t})`}`;
+}
+function fraction(num: string, den: string): string {
+  if (/^\d+$/.test(num) && /^\d+$/.test(den)) return `${script(num, true)}⁄${script(den, false)}`;
+  const wrap = (t: string) => (/[\s+−=·×/-]/.test(t) && !/^\(.*\)$/.test(t) ? `(${t})` : t);
+  return `${wrap(num)}/${wrap(den)}`;
+}
+
+/** A piece of a line: k 0 text, 1 raised, -1 lowered, 2 a small fraction (s over d). */
+type Part = { s: string; k: number; x: number; x1: number; y: number; h: number; d?: string };
+
+function partsText(parts: Part[]): string {
+  let out = '';
+  for (let i = 0; i < parts.length; i++) {
+    const p = parts[i];
+    if (!p.k) { out += p.s; continue; }
+    let t = p.k === 2 ? p.d! : p.s;
+    while (p.k !== 2 && parts[i + 1]?.k === p.k) t += parts[++i].s;
+    // A space inside a script is spacing, not a word break; one after it is (E₁ or H₁).
+    out += (p.k === 2 ? fraction(p.s.trim(), t.trim()) : t.trim() ? script(t.trim(), p.k > 0) : '') + (/\s$/.test(t) ? ' ' : '');
   }
-  if (cur) lines.push(cur);
+  return out;
+}
+
+/**
+ * Text items in drawing order → lines. Shared by the import and the formula scan so both see the same line text.
+ * A small item a little above or below the line is a superscript or subscript; a raised one with a lowered one under it
+ * is a small fraction (½ in a sentence). pdf.js marks a line break before the lowered half of such a fraction, so a break
+ * mark only ends the line when the next item sits elsewhere.
+ */
+export function groupLines(items: Bit[]): Line[] {
+  type Cur = Line & { parts: Part[]; size: number; eol: boolean; frac: Part | null };
+  const lines: Line[] = [];
+  let cur: Cur | null = null;
+  const close = () => {
+    if (!cur) return;
+    const { parts, size, eol, frac, ...line } = cur;
+    lines.push({ ...line, text: partsText(parts) });
+    cur = null;
+  };
+  for (const it of items) {
+    if (it.skip) { if (it.eol) close(); continue; }
+    const str = stripZeroWidth(it.str), { x, y, h } = it, ink = !!str.trim();
+    if (!str) { if (it.eol && cur) cur.eol = true; continue; } // pdf.js's empty break mark: only its break counts
+    if (cur && ink && cur.size) {
+      const c: Cur = cur;
+      // Same row but far to the right: a column gutter (or a page number set far right); columnOrder decides which.
+      const gutter = Math.abs(c.y - y) <= h * 0.5 && x - c.x1! > h * 2.5;
+      const moved = c.eol && !(x >= c.x1! - 2 * c.size && Math.abs(y - c.y) < 0.6 * c.size);
+      const off = Math.abs(c.y - y) > (h <= 0.8 * c.size ? 0.7 * c.size : Math.max(h, c.h) * 0.5); // a small item may sit higher: the exponent of an exponent
+      if (off || gutter || moved) { close(); if (gutter && !c.eol) cur = newLine(x, y, h, true); } // after a break mark: a line of its own, as before
+    } else if (cur?.eol && !ink) { if (it.eol) cur.eol = true; continue; } // a space after a break mark: the break is the space
+    cur ??= newLine(x, y, h, false);
+    const c: Cur = cur;
+    if (ink) {
+      if (!c.size) Object.assign(c, { y, h, x, x1: x, lo: y, hi: y + h });
+      if (!c.size || h > c.size * 1.1) { // the first item or a bigger one sets the line's size and baseline (a leading footnote mark must not)
+        c.size = h; c.y = y;
+        for (const p of c.parts) if (p.k !== 2) p.k = level(c, p.y, p.h);
+      }
+      c.x1 = Math.max(c.x1!, x + it.w); c.h = Math.max(c.h, h);
+      c.lo = Math.min(c.lo!, y); c.hi = Math.max(c.hi!, y + h);
+      c.eol = false;
+    }
+    // Raised or lowered only right after the text before it: small text set under a big word is not its subscript.
+    const base = c.parts.findLast((p) => !p.k && p.s.trim()), k = base && x < base.x1 - 0.3 * c.size ? 0 : level(c, y, h), part: Part = { s: str, k, x, x1: x + it.w, y, h };
+    const last = c.parts.findLast((p) => p.s.trim());
+    if (ink && k && last?.k && h <= 0.8 * last.h && x >= last.x1 - h) { // a script on a script (v² in a small fraction): it goes on the text before it
+      const dy = y - last.y, s = dy > 0.2 * last.h ? script(str.trim(), true) : dy < -0.08 * last.h ? script(str.trim(), false) : str.trim();
+      if (last.k === 2) last.d = last.d!.trimEnd() + s; else last.s = last.s.trimEnd() + s;
+      last.x1 = Math.max(last.x1, x + it.w);
+    } else if (k === -1 && c.frac) { c.frac.d += str; c.frac.x1 = Math.max(c.frac.x1, x + it.w); }
+    else {
+      c.frac = null;
+      let i = c.parts.length;
+      while (i > 0 && c.parts[i - 1].k === 1) i--;
+      const num = c.parts.slice(i);
+      // Lowered under raised text and well below the line: the denominator of a small fraction, not a subscript (x²ᵢ).
+      if (ink && k === -1 && num.some((p) => p.s.trim()) && x < Math.max(...num.map((p) => p.x1)) && x + it.w > Math.min(...num.map((p) => p.x)) && c.y - y > 0.3 * c.size) {
+        c.frac = { s: num.map((p) => p.s).join(''), d: str, k: 2, x: Math.min(x, ...num.map((p) => p.x)), x1: Math.max(x + it.w, ...num.map((p) => p.x1)), y, h };
+        c.parts.splice(i, num.length, c.frac);
+      } else {
+        const prev = c.parts[c.parts.length - 1];
+        if (ink && k && prev && !prev.k && !prev.s.trim() && prev.x1 - prev.x < 0.3 * c.size) c.parts.pop(); // spacing before an exponent (𝑉 ²), not a word break
+        c.parts.push(part);
+      }
+    }
+    if (it.eol) c.eol = true;
+  }
+  close();
   return lines;
+
+  function newLine(x: number, y: number, h: number, split: boolean): Cur {
+    return { text: '', y, h, x, x1: x, lo: y, hi: y + h, ...(split ? { split: true } : {}), parts: [], size: 0, eol: false, frac: null };
+  }
+  function level(c: Cur, y: number, h: number) {
+    return !c.size || h > 0.8 * c.size || h < 0.4 * c.size ? 0 : y - c.y > 0.2 * c.size ? 1 : y - c.y < -0.08 * c.size ? -1 : 0;
+  }
 }
 
 const MATH_SIGN = /[=<>≤≥≈≠≡∝∼→←↔⇒⇔∑∏∫∮√∂∇∞±∓×÷⋅∈∉⊂⊆∪∩∀∃+−α-ωΑ-Ω]/;
@@ -46,40 +137,72 @@ const MATH_WORD = /^(sin|cos|tan|cot|sec|csc|sinh|cosh|tanh|log|exp|lim|max|min|
 export function isMathLine(text: string): boolean {
   const t = text.replace(/\s+/g, '');
   if (t.length < 4 || !MATH_SIGN.test(t)) return false;
-  const words = (text.match(/[A-Za-z]{3,}|[가-힣]{2,}/g) ?? []).filter((w) => !MATH_WORD.test(w)); // Korean words count too ("수요 증가 → 가격 상승" is prose)
+  const words = (text.match(/[A-Za-z]{3,}|[가-힣]{2,}|[\u3040-\u30ff\u4e00-\u9fff]{2,}/g) ?? []).filter((w) => !MATH_WORD.test(w)); // Korean words count too ("수요 증가 → 가격 상승" is prose)
   return words.length <= 1 && words.join('').length < t.length * 0.25;
 }
 
 export type Formula = { lines: string[]; rect: number[] }; // rect: [x0, y0, x1, y1] in PDF units (y up)
 
 /**
- * Display formulas of a page: runs of formula lines, with an equation number or a stray super/subscript line next to them,
- * and the box to show from the page image. The PDF text of a formula is often wrong (fractions flattened, symbols from
- * fonts without a character map, e.g. a subscript 0 read as '#'), so the reader shows that box instead.
+ * Display formulas of a page: each formula line with the pieces set around it (a numerator, a brace part, an integral's
+ * limits, a stray exponent) and its equation number, and the box to show from the page image. The PDF text of a formula
+ * is often wrong (fractions flattened, symbols from fonts without a character map, e.g. a subscript 0 read as '#'), so the
+ * reader shows that box instead. Pieces are grouped by where they sit on the page, not by reading order: the text layer
+ * lists a formula's pieces in any order.
  */
 export function formulaBlocks(lines: Line[]): Formula[] {
-  const ls = lines.filter((l) => l.text.trim());
-  const near = (a: Line, b: Line) => Math.abs(a.y - b.y) <= 3 * Math.max(a.h, b.h);
-  const math = ls.map((l) => isMathLine(l.text));
-  // A piece with no word: an equation number "(3)", a numerator "1", "−1", a brace part ⎧, a stray exponent. It goes with a
-  // formula line near it on the page, wherever the text layer put it in reading order; one with letters ("n", "dx") only
-  // when it also sits beside the formula, so the end of a sentence above it ("is 0.") stays text.
-  const piece = (l: Line) => !/[A-Za-z]{3,}|[가-힣]{2,}/.test(l.text) && l.text.replace(/\s+/g, '').length <= 8;
-  const beside = (m: Line, l: Line) => (l.x ?? 0) < (m.x1 ?? 0) + 4 * m.h && (l.x1 ?? 0) > (m.x ?? 0) - 4 * m.h;
-  const on = ls.map((l, i) => math[i] || (piece(l) && ls.some((m, j) => math[j] && near(m, l) && (!/[A-Za-z가-힣]/.test(l.text) || beside(m, l)))));
-  const out: Formula[] = [];
-  let prev: Line | null = null;
-  ls.forEach((l, i) => {
-    if (!on[i]) { prev = null; return; }
-    const pad = l.h * 0.3, box = [(l.x ?? 0) - pad, (l.lo ?? l.y) - pad, (l.x1 ?? 0) + pad, (l.hi ?? l.y + l.h) + pad]; // italic letters reach past their box
-    const last = out[out.length - 1];
-    if (prev && near(prev, l)) {
-      last.lines.push(l.text);
-      last.rect = [Math.min(last.rect[0], box[0]), Math.min(last.rect[1], box[1]), Math.max(last.rect[2], box[2]), Math.max(last.rect[3], box[3])];
-    } else out.push({ lines: [l.text], rect: box });
-    prev = l;
+  return blocks(lines).map((ls) => ({ lines: ls.map((l) => l.text), rect: ls.map((l) => { const pad = l.h * 0.3; return [(l.x ?? 0) - pad, (l.lo ?? l.y) - pad, (l.x1 ?? 0) + pad, (l.hi ?? l.y + l.h) + pad]; }) // italic letters reach past their box
+    .reduce((r, b) => [Math.min(r[0], b[0]), Math.min(r[1], b[1]), Math.max(r[2], b[2]), Math.max(r[3], b[3])]) }));
+}
+
+/**
+ * Lines with each display formula's lines made one line where its first line was, so a formula's pieces are never cut
+ * into paragraphs of their own and its text reads in one place.
+ */
+export function joinFormulas<T extends Line>(lines: T[]): T[] {
+  const groups = blocks(lines), first = new Map(groups.map((g) => [g[0], g])), inside = new Set(groups.flat());
+  return lines.flatMap((l) => {
+    const g = first.get(l);
+    if (!g) return inside.has(l) ? [] : [l];
+    const m = g.find((x) => isMathLine(x.text)) ?? l;
+    return [{ ...m, text: g.map((x) => x.text.trim()).join(' '), x: Math.min(...g.map((x) => x.x ?? 0)), x1: Math.max(...g.map((x) => x.x1 ?? 0)),
+      lo: Math.min(...g.map((x) => x.lo ?? x.y)), hi: Math.max(...g.map((x) => x.hi ?? x.y + x.h)) }];
   });
-  return out.filter((f) => f.lines.some(isMathLine));
+}
+
+/** Each display formula's lines, in reading order. */
+function blocks<T extends Line>(lines: T[]): T[][] {
+  const ls = lines.filter((l) => l.text.trim());
+  const hs = ls.map((l) => l.h).sort((a, b) => a - b), body = hs[Math.floor(hs.length / 2)] ?? 10;
+  // Glyph box: from the lowest descender to the highest ascender (a font's size is a little more than its letters).
+  const box = (l: Line) => [l.x ?? 0, (l.lo ?? l.y) - 0.2 * l.h, l.x1 ?? 0, (l.hi ?? l.y + l.h) - 0.2 * l.h];
+  const NUM = /^[.,;:]?\s*\(\s*[\w.′'-]{1,6}\s*\)$/; // an equation number "(3)", ".  (4)", "(2.1a)"
+  // A piece: no word, short. One with letters ("n", "dx") only beside the formula, so the end of a sentence ("is 0.") stays text.
+  const piece = (t: string) => !/[A-Za-z]{3,}|[가-힣]{2,}|[\u3040-\u30ff\u4e00-\u9fff]{2,}/.test(t) && t.replace(/\s+/g, '').length <= 8;
+  type Group = { ids: number[]; b: number[]; num: boolean };
+  const groups: Group[] = [], taken = new Set<number>();
+  ls.forEach((l, i) => { if (isMathLine(l.text)) { groups.push({ ids: [i], b: box(l), num: NUM.test(l.text.trim()) }); taken.add(i); } });
+  const gapY = (a: number[], b: number[]) => Math.max(a[1] - b[3], b[1] - a[3]); // < 0: they overlap
+  const gapX = (a: number[], b: number[]) => Math.max(a[0] - b[2], b[0] - a[2]);
+  const close = (a: number[], b: number[]) => gapY(a, b) <= 0.5 * body && gapX(a, b) <= 4 * body;
+  const add = (g: Group, b: number[]) => { g.b = [Math.min(g.b[0], b[0]), Math.min(g.b[1], b[1]), Math.max(g.b[2], b[2]), Math.max(g.b[3], b[3])]; };
+  for (let changed = true; changed;) {
+    changed = false;
+    for (let a = 0; a < groups.length; a++) for (let b = groups.length - 1; b > a; b--) {
+      if (!close(groups[a].b, groups[b].b) || (groups[a].num && groups[b].num)) continue; // two numbered equations stay two
+      const g = groups[a], h = groups.splice(b, 1)[0];
+      g.ids.push(...h.ids); g.num ||= h.num; add(g, h.b); changed = true;
+    }
+    ls.forEach((l, i) => {
+      if (taken.has(i)) return;
+      const t = l.text.trim(), b = box(l), num = NUM.test(t);
+      // An equation number goes with the formula on its row however far right it is set.
+      const g = num ? groups.find((g) => gapY(g.b, b) < -0.3 * l.h) : piece(t) ? groups.find((g) => close(g.b, b)) : undefined;
+      if (!g || (num && g.num)) return;
+      g.ids.push(i); g.num ||= num; add(g, b); taken.add(i); changed = true;
+    });
+  }
+  return groups.map((g) => g.ids.sort((a, b) => a - b)).sort((a, b) => a[0] - b[0]).map((ids) => ids.map((i) => ls[i]));
 }
 
 type Span = { s: number; e: number; f: number };
@@ -96,7 +219,15 @@ function formulaSpans(p: string, formulas: { lines: string[] }[]): Span[] {
   for (let i = 0; i < p.length; i++) if (!/\s/.test(p[i])) { at.push(i); flat += p[i]; }
   const spans: Span[] = [];
   const free = (s: number, e: number) => !spans.some((x) => s < x.e && x.s < e);
+  // A whole formula in one place (its lines are kept together on import, and a translation gets them back together):
+  // the longest first, so a formula that holds another's line keeps it.
+  const whole = formulas.map((f, k) => ({ t: f.lines.join('').replace(/\s+/g, ''), k })).sort((a, b) => b.t.length - a.t.length);
+  for (const { t, k } of whole) {
+    const i = t.length >= 3 ? flat.indexOf(t) : -1;
+    if (i >= 0 && free(at[i], at[i + t.length - 1] + 1)) spans.push({ s: at[i], e: at[i + t.length - 1] + 1, f: k });
+  }
   formulas.forEach((f, k) => {
+    if (spans.some((x) => x.f === k)) return;
     const ns = f.lines.map((l) => l.replace(/\s+/g, ''));
     // The paragraph is nothing but a run of this formula's lines: the rest of it, or a piece cut into a paragraph of its own.
     // shortcut: a paragraph that is only "1" also matches a numerator "1" of a formula on the same page; check where it sits if users report it

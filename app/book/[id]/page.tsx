@@ -55,6 +55,7 @@ const FS_MIN = 12, FS_MAX = 30; // reading text size range in px (17 by default)
 /** Close the open top menus (더보기, 보기, 해석 설정), except the one holding `keep`. */
 const closeMenus = (keep?: Node | null) => document.querySelectorAll<HTMLDetailsElement>('details.menu[open]').forEach((d) => { if (!keep || !d.contains(keep)) d.open = false; });
 
+const FLOW_BEFORE = 4, FLOW_AFTER = 8; // the scroll view fills these many pages above and below the one being read
 let lastInput = 0; // when the reader last wheeled, touched, clicked or pressed a key (the scroll view sets it)
 /**
  * The scroll view: bring page p to the top and keep it there for a few frames while the pages around it are drawn
@@ -74,12 +75,18 @@ function scrollToPage(p: number) {
   return true;
 }
 
-function FormulaImg({ pdf, page, f, scale, onLocate }: { pdf: Pdf; page: number; f: Formula; scale: number; onLocate: () => void }) {
+function FormulaImg({ pdf, page, f, scale, onLocate }: { pdf: Pdf; page: number; f: Formula; scale: number; onLocate?: () => void }) {
   const ref = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
     import('@/lib/pdf').then(({ drawFormula }) => ref.current && drawFormula(pdf, page, f.rect, scale, ref.current)).catch(() => {});
   }, [pdf, page, f, scale]);
   const w = (f.rect[2] - f.rect[0]) * scale, h = (f.rect[3] - f.rect[1]) * scale;
+  if (!onLocate) return ( // the scroll view has no page image to point at
+    <span className="formula" role="img" aria-label={`수식, 원본 쪽 그림: ${f.lines.join(' ')}`} title="원본 PDF 쪽에서 잘라 온 그림입니다(PDF 글자로는 수식이 자주 깨짐).">
+      <canvas ref={ref} width={Math.ceil(w)} height={Math.ceil(h)} style={{ width: w }} aria-hidden="true" />
+      <span className="tag" aria-hidden="true">원본</span>
+    </span>
+  );
   return (
     <button type="button" className="formula" onClick={onLocate} title="원본 PDF 쪽에서 잘라 온 그림입니다(PDF 글자로는 수식이 자주 깨짐). 누르면 원본 쪽에서 위치를 보여 줍니다."
       aria-label={`수식, 원본 쪽 그림: ${f.lines.join(' ')}. 누르면 원본 쪽에서 위치를 보여 줍니다`}>
@@ -89,24 +96,39 @@ function FormulaImg({ pdf, page, f, scale, onLocate }: { pdf: Pdf; page: number;
   );
 }
 
+type PageMath = { scale: number; formulas: Formula[] } | null;
 /**
- * One page of the scroll view: each original paragraph beside its translation (stacked on a phone). Memoized: the page in
- * view changes while scrolling and must not redraw every page of the book.
+ * One page of the scroll view: each original paragraph beside its translation (stacked on a phone), display formulas as
+ * pictures from the page in both. Only pages near the one being read are filled (live); the rest are empty boxes of their
+ * measured or estimated height (est), so a book of a thousand pages scrolls like a short one. Memoized: the page in view
+ * changes while scrolling and must not redraw every page of the book.
  */
-const FlowPage = memo(function FlowPage({ p, label, pg, ko, q, notes, busy, act }: { p: number; label: string; pg: Page; ko?: string; q: string; notes: Note[]; busy: boolean; act: RefObject<(p: number) => void> }) {
+const FlowPage = memo(function FlowPage({ p, label, pg, ko, q, notes, busy, act, live, est, pdf, fm, fs, measure }: {
+  p: number; label: string; pg: Page; ko?: string; q: string; notes: Note[]; busy: boolean; act: RefObject<(p: number) => void>;
+  live: boolean; est: number; pdf: Pdf | null; fm?: PageMath; fs: number; measure: (el: HTMLElement | null) => (() => void) | undefined;
+}) {
+  if (!live) return <section id={`pg-${p}`} className="flow-page" data-page={p} aria-label={label} style={{ height: est }} />;
   const paras = pg.text ? pg.text.split('\n\n') : [], kr = ko ? ko.split(/\n{2,}/) : [], korean = isKorean(pg.text);
   const marks = notes.filter((n) => n.page === p).map((n) => n.text);
-  const src = (t: string, i: number) => <p key={i} className="src" lang={korean ? 'ko' : 'en'}><Highlight text={t} q={q} marks={marks} /></p>;
+  const f = pdf && fm?.formulas.length ? fm : null;
+  const sp = f ? withFormulas(paras, f.formulas) : paras.map((t) => [t]), kp = f ? withFormulas(kr, f.formulas) : kr.map((t) => [t]);
+  const show = (ps: (string | number)[], text: (t: string) => ReactNode) =>
+    ps.map((x, k) => (typeof x === 'number' ? <FormulaImg key={k} pdf={pdf!} page={p} f={f!.formulas[x]} scale={(f!.scale * fs) / 17} /> : <Fragment key={k}>{text(x)}</Fragment>));
+  const src = (ps: (string | number)[], i: number) => <p key={i} className="src" lang={korean ? 'ko' : 'en'}>{show(ps, (t) => <Highlight text={t} q={q} marks={marks} />)}</p>;
+  const tr = (ps: (string | number)[], i: number) => <p key={i} className="ko" lang="ko">{show(ps, (t) => t)}</p>;
+  const only = (ps: (string | number)[]) => ps.length > 0 && ps.every((x) => typeof x === 'number'); // a paragraph that is just a formula
   return (
-    <section id={`pg-${p}`} className="flow-page" data-page={p} aria-label={label}>
+    <section id={`pg-${p}`} className="flow-page" data-page={p} aria-label={label} ref={measure}>
       <h3 className="flow-head">{label}{pg.hidden.length > 0 && <span className="error"> · 숨은 글자 {pg.hidden.length}곳(AI에는 보내지 않음)</span>}</h3>
       {!paras.length ? <p className="muted">이 장에서 글자를 찾지 못했습니다(그림만 있는 쪽일 수 있음). &lsquo;장씩 넘기기&rsquo;에서 원본 쪽 그림으로 보세요.</p>
-        : korean ? <div className="pair one">{paras.map(src)}</div>
-        : kr.length === paras.length ? paras.map((t, i) => <div key={i} className="pair">{src(t, i)}<p className="ko" lang="ko">{kr[i]}</p></div>)
+        : korean ? <div className="pair one">{sp.map((ps, i) => ps.length > 0 && src(ps, i))}</div>
+        : kr.length === paras.length ? sp.map((ps, i) => (!ps.length && !kp[i].length ? null
+          : only(ps) && ps.join() === kp[i].join() ? <div key={i} className="pair one">{src(ps, i)}</div> // the same picture on both sides: once
+          : <div key={i} className="pair">{src(ps, i)}{tr(kp[i], i)}</div>))
         : (
           <div className="pair">
-            <div>{paras.map(src)}</div>
-            {ko ? <div lang="ko">{kr.map((t, i) => <p key={i} className="ko">{t}</p>)}</div>
+            <div>{sp.map((ps, i) => ps.length > 0 && src(ps, i))}</div>
+            {ko ? <div lang="ko">{kp.map((ps, i) => ps.length > 0 && tr(ps, i))}</div>
               : <div className="tr-btn"><button className="primary" onClick={() => act.current(p)} disabled={busy}>{p}장 해석하기</button></div>}
           </div>
         )}
@@ -136,6 +158,21 @@ export default function Reader() {
   const [sums, setSums] = useState<Record<string, string>>({}); // saved summaries by range 'a-b'
   const [outline, setOutline] = useState<{ page: number; title: string }[] | null>(null); // the PDF's chapters; null: not read yet
   const flowAct = useRef<(p: number) => void>(() => {}); // the scroll view's 'N장 해석하기'
+  const [flowMath, setFlowMath] = useState<Record<number, PageMath>>({}); // the scroll view's formulas, by page, for pages read so far
+  const scanned = useRef(new Set<number>());
+  const heights = useRef(new Map<number, number>()), perChar = useRef<number | null>(null); // the scroll view's page heights, px per character
+  const sizes = useRef<ResizeObserver | null>(null);
+  const measure = useCallback((el: HTMLElement | null) => {
+    if (!el) return;
+    sizes.current ??= new ResizeObserver((es) => {
+      for (const e of es) heights.current.set(Number((e.target as HTMLElement).dataset.page), (e.target as HTMLElement).offsetHeight);
+      // Estimate unread pages from the first ones read, then keep that: a changing guess would move the page being read.
+      const b = bookRef.current, ms = [...heights.current];
+      if (perChar.current === null && b && ms.length >= 8) perChar.current = ms.reduce((n, [p, h]) => n + h - 48, 0) / Math.max(1, ms.reduce((n, [p]) => n + (b.pages[p - 1]?.text.length ?? 0), 0));
+    });
+    sizes.current.observe(el);
+    return () => sizes.current?.unobserve(el);
+  }, []);
   const [trRange, setTrRange] = useState({ from: 1, to: 1 });
   const [price, setPrice] = useState<Price>();
   useEffect(() => { getStatus().then((s) => setPrice(s.translatePrice)); }, []);
@@ -240,6 +277,14 @@ export default function Reader() {
           const nums = await scanNumbers(doc);
           if (!alive || bookRef.current?.id !== b.id) return;
           bookRef.current = { ...bookRef.current, pages: bookRef.current.pages.map((pg, i) => ({ ...pg, nums: pg.nums ?? nums[i] ?? [] })) };
+          setBook(bookRef.current);
+          await put('books', b.id, bookRef.current);
+        }
+        const { readPages, TEXT_VERSION } = await import('@/lib/pdf');
+        if ((b.textVersion ?? 1) < TEXT_VERSION) { // read before formulas and scripts were kept together: read the text layer again once (nothing is drawn)
+          const fresh = await readPages(doc, () => {}, b.pages.map((pg) => pg.hidden));
+          if (!alive || bookRef.current?.id !== b.id) return;
+          bookRef.current = { ...bookRef.current, textVersion: TEXT_VERSION, pages: bookRef.current.pages.map((pg, i) => (pg.ocr || !fresh[i] ? pg : { ...pg, text: fresh[i].text })) };
           setBook(bookRef.current);
           await put('books', b.id, bookRef.current);
         }
@@ -419,19 +464,37 @@ export default function Reader() {
       if (p) { setPage(p); setJump(String(p)); }
     };
     const mark = () => { lastInput = performance.now(); }, inputs = ['wheel', 'touchstart', 'pointerdown', 'keydown'];
+    let width = innerWidth;
+    const onResize = () => { if (innerWidth !== width) { width = innerWidth; forgetHeights(); } };
+    addEventListener('resize', onResize);
     addEventListener('scroll', onScroll, { passive: true });
     inputs.forEach((t) => addEventListener(t, mark, { capture: true, passive: true }));
     return () => {
-      removeEventListener('scroll', onScroll); inputs.forEach((t) => removeEventListener(t, mark, { capture: true }));
+      removeEventListener('scroll', onScroll); removeEventListener('resize', onResize); inputs.forEach((t) => removeEventListener(t, mark, { capture: true }));
       history.scrollRestoration = 'auto'; scrollTo({ top: 0 });
     };
   }, [flowOn]);
+
+  // Heights measured at another text size or width would put the pages in the wrong place: measure again, stay on the page.
+  function forgetHeights() { heights.current.clear(); perChar.current = null; scrollToPage(pageRef.current); }
+  useEffect(() => { if (flowOn) forgetHeights(); }, [fs, lay]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { setFlowMath({}); scanned.current.clear(); heights.current.clear(); perChar.current = null; }, [pdf]);
+  // The scroll view's formulas: found for the pages around the one being read, once each.
+  useEffect(() => {
+    if (!flowOn || !pdf || !book) return;
+    for (let p = Math.max(1, page - FLOW_BEFORE); p <= Math.min(book.pageCount, page + FLOW_AFTER); p++) {
+      if (scanned.current.has(p)) continue;
+      scanned.current.add(p);
+      pageFormulas(pdf, book.pages[p - 1], p).then((r) => r, () => null).then((r) => setFlowMath((m) => ({ ...m, [p]: r })));
+    }
+  }, [flowOn, pdf, book, page]);
 
   if (book === undefined) return <main className="wrap muted">불러오는 중…</main>;
   if (book === null) return <main className="wrap">책을 찾지 못했습니다. <Link href="/">서재로</Link></main>;
 
   const cur = book.pages[page - 1];
   const paras = cur.text ? cur.text.split('\n\n') : [];
+  const flowHeight = (p: number) => heights.current.get(p) ?? Math.round(48 + book.pages[p - 1].text.length * (perChar.current ?? (0.45 * fs) / 17));
   const marks = notes.filter((n) => n.page === page).map((n) => n.text);
   const korean = isKorean(cur.text);
   const hwp = book.kind === 'hwp';
@@ -920,9 +983,8 @@ export default function Reader() {
         {skipped && <p className="muted skipped" role="status">{skipped}</p>}
 
         {flow === 'scroll' && reading ? !flowOn ? <p className="muted">불러오는 중…</p> : (
-          // shortcut: every page is in the page (off-screen ones are not drawn: content-visibility); window it if very long books feel slow
           <div className={`flow${lay === 'ko' ? ' ko-only' : ''}`} style={{ '--fs': `${fs}px` } as CSSProperties}>
-            <p className="muted">원서 문단마다 해석이 붙고, {outline!.length ? 'PDF 목차의 단원' : '10장'}마다 요약 칸이 있습니다(누를 때만 AI). 원본 쪽·수식 그림은 &lsquo;장씩 넘기기&rsquo;에서.</p>
+            <p className="muted">원서 문단마다 해석이 붙고, {outline!.length ? 'PDF 목차의 단원' : '10장'}마다 요약 칸이 있습니다(누를 때만 AI). 수식은 원본 쪽에서 잘라 온 그림으로 보여 주고, 원본 쪽 전체는 &lsquo;장씩 넘기기&rsquo;에서 봅니다.</p>
             {/* one flat list of cards and pages */}
             {sections(book.pageCount, outline!).flatMap((s) => [
               <aside key={`s${s.from}-${s.to}`} className="card sec-sum" aria-label={`${s.from}–${s.to}장 요약`}>
@@ -931,7 +993,8 @@ export default function Reader() {
                   : <button onClick={() => run('요약하는 중…', async () => { await summaryOf(s.from, s.to); })} disabled={!!busy}>이 부분 요약 보기</button>}
               </aside>,
               ...Array.from({ length: s.to - s.from + 1 }, (_, i) => s.from + i).map((p) => (
-                <FlowPage key={p} p={p} label={at(p)} pg={book.pages[p - 1]} ko={trs![p]} q={query} notes={notes} busy={!!busy} act={flowAct} />
+                <FlowPage key={p} p={p} label={at(p)} pg={book.pages[p - 1]} ko={trs![p]} q={query} notes={notes} busy={!!busy} act={flowAct}
+                  live={p >= page - FLOW_BEFORE && p <= page + FLOW_AFTER} est={p >= page - FLOW_BEFORE && p <= page + FLOW_AFTER ? 0 : flowHeight(p)} pdf={pdf} fm={flowMath[p]} fs={fs} measure={measure} />
               )),
             ])}
           </div>

@@ -3,7 +3,7 @@ import * as pdfjs from 'pdfjs-dist';
 import type { PDFPageProxy, TextItem } from 'pdfjs-dist/types/src/display/api';
 import type { PageViewport } from 'pdfjs-dist/types/src/display/page_viewport';
 import type { Hidden, Page } from './db';
-import { columnOrder, edgeKey, edgeRepeats, formulaBlocks, groupLines, hiddenReason, inkContrast, pageNumberIn, stripZeroWidth, toParagraphs, type Bit, type Formula, type Line } from './text';
+import { columnOrder, edgeKey, edgeRepeats, formulaBlocks, groupLines, joinFormulas, hiddenReason, inkContrast, pageNumberIn, stripZeroWidth, toParagraphs, type Bit, type Formula, type Line } from './text';
 
 pdfjs.GlobalWorkerOptions.workerSrc = new URL('pdfjs-dist/build/pdf.worker.min.mjs', import.meta.url).toString();
 
@@ -12,26 +12,36 @@ const SCAN_SCALE = 1.5;
 export const openPdf = (data: ArrayBuffer) => pdfjs.getDocument({ data: new Uint8Array(data) }).promise;
 export type Pdf = Awaited<ReturnType<typeof openPdf>>;
 
-/** Extract visible text per page and find text a reader cannot see (white, tiny, covered, off-page). */
-export async function readPages(pdf: Pdf, onProgress: (done: number) => void): Promise<Page[]> {
+/** How readPages builds a page's text; a book read by an older version is read again once (readPages with `known`). */
+export const TEXT_VERSION = 2; // 2: scripts and small fractions in a line (E₀, ¹⁄₂), a display formula's pieces kept together
+
+/**
+ * Extract visible text per page and find text a reader cannot see (white, tiny, covered, off-page). known: the hidden
+ * texts found before, per page: the text is read again without drawing the pages (fast) and those stay left out.
+ */
+export async function readPages(pdf: Pdf, onProgress: (done: number) => void, known?: Hidden[][]): Promise<Page[]> {
   const raw: { lines: (Line & { edge: boolean })[]; hidden: Hidden[] }[] = [];
   const canvas = document.createElement('canvas');
   const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
   for (let n = 1; n <= pdf.numPages; n++) {
     const page = await pdf.getPage(n);
     const vp = page.getViewport({ scale: SCAN_SCALE });
-    canvas.width = Math.ceil(vp.width);
-    canvas.height = Math.ceil(vp.height);
-    ctx.fillStyle = '#fff';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    await page.render({ canvas, canvasContext: ctx, viewport: vp }).promise;
-    const px = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+    let px: Uint8ClampedArray | undefined;
+    if (!known) {
+      canvas.width = Math.ceil(vp.width);
+      canvas.height = Math.ceil(vp.height);
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      await page.render({ canvas, canvasContext: ctx, viewport: vp }).promise;
+      px = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+    }
 
     const items = (await page.getTextContent()).items.filter((i): i is TextItem => 'str' in i);
     const [, bottom, , top] = page.view;
-    const hidden: Hidden[] = [];
+    const hidden: Hidden[] = known?.[n - 1] ?? [];
     const lines = groupLines(items.map((it) => {
       const bit = toBit(it);
+      if (!px) return { ...bit, skip: !!it.str.trim() && hidden.some((h) => h.text === stripZeroWidth(it.str)) };
       if (it.str.trim()) {
         const r = [...vp.convertToViewportPoint(bit.x, bit.y), ...vp.convertToViewportPoint(bit.x + bit.w, bit.y + bit.h)];
         const rect = [Math.min(r[0], r[2]), Math.min(r[1], r[3]), Math.max(r[0], r[2]), Math.max(r[1], r[3])];
@@ -45,7 +55,7 @@ export async function readPages(pdf: Pdf, onProgress: (done: number) => void): P
       return bit;
     }));
     const margin = (top - bottom) * 0.08;
-    raw.push({ lines: columnOrder(lines).map((l) => ({ ...l, edge: l.y > top - margin || l.y < bottom + margin })), hidden });
+    raw.push({ lines: joinFormulas(columnOrder(lines)).map((l) => ({ ...l, edge: l.y > top - margin || l.y < bottom + margin })), hidden });
     page.cleanup();
     onProgress(n);
   }
