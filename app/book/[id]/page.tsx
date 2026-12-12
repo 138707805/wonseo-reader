@@ -52,6 +52,8 @@ const LAYOUTS: Record<Lay, { cols: Col[]; label: string; title: string }> = {
 };
 const GAP = 32, MIN_COL = 0.15; // px between columns (.reader column-gap); narrowest column, as a share of the width
 const FS_MIN = 12, FS_MAX = 30; // reading text size range in px (17 by default)
+/** Close the open top menus (더보기, 보기, 해석 설정), except the one holding `keep`. */
+const closeMenus = (keep?: Node | null) => document.querySelectorAll<HTMLDetailsElement>('details.menu[open]').forEach((d) => { if (!keep || !d.contains(keep)) d.open = false; });
 
 function FormulaImg({ pdf, page, f, scale, onLocate }: { pdf: Pdf; page: number; f: Formula; scale: number; onLocate: () => void }) {
   const ref = useRef<HTMLCanvasElement>(null);
@@ -254,6 +256,24 @@ export default function Reader() {
     import('@/lib/pdf').then(({ renderPage }) => renderPage(pdf, page, canvasRef.current!, width)).then((s) => { if (s) setSheet(s); });
   }, [lay, pdf, page, tab === 'tr', resized]);
 
+  // above the early returns below: the listener here is made on the first render
+  const flash = (t: string) => { setToast(t); setTimeout(() => setToast((x) => (x === t ? '' : x)), 6000); };
+
+  // A top menu closes on a click outside it, or on Esc (focus back on its button).
+  useEffect(() => {
+    const onDown = (e: Event) => closeMenus(e.target as Node);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      const d = (e.target as HTMLElement).closest?.('details.menu[open]');
+      closeMenus();
+      d?.querySelector('summary')?.focus();
+    };
+    // the AI engine picker sits in a closed menu here: say a switch to the free engine where it is seen
+    const onNotice = (e: Event) => { const t = (e as CustomEvent<string>).detail; if (t) flash(t); };
+    addEventListener('pointerdown', onDown); addEventListener('keydown', onKey); addEventListener('ai-notice', onNotice);
+    return () => { removeEventListener('pointerdown', onDown); removeEventListener('keydown', onKey); removeEventListener('ai-notice', onNotice); };
+  }, []);
+
   // Keyboard paging.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -295,7 +315,6 @@ export default function Reader() {
   const saveMeta = (m: Meta) => { setMeta(m); put('cache', `${id}:meta`, m); };
   const saveNotes = (n: Note[]) => { setNotes(n); put('cache', `${id}:notes`, n); };
   const saveWords = (w: Word[]) => { setWords(w); put('cache', `${id}:vocab`, w); };
-  const flash = (t: string) => { setToast(t); setTimeout(() => setToast((x) => (x === t ? '' : x)), 6000); };
   const clearSel = () => { setSel(''); getSelection()?.removeAllRanges(); };
 
   // Citations use the printed page number: a file page number would point the reader to the wrong page.
@@ -394,11 +413,12 @@ export default function Reader() {
         done++;
       }
       await showCollected(); // refreshes the collected view if it is open
-      flash(`${stopRef.current ? '중지했습니다' : '범위 해석을 마쳤습니다'}: 새로 해석한 장 ${done}장. 위의 '해석 모아 보기·저장'에서 한 파일로 받을 수 있습니다.`);
+      flash(`${stopRef.current ? '중지했습니다' : '범위 해석을 마쳤습니다'}: 새로 해석한 장 ${done}장. 위 '해석 설정'의 '해석 모아 보기·저장'에서 한 파일로 받을 수 있습니다.`);
     }).finally(() => setBulk(false));
   }
 
   function openCollected() {
+    closeMenus();
     setCollected(null);
     setTab('all');
     showCollected();
@@ -637,8 +657,11 @@ export default function Reader() {
   const setFont = (n: number) => { const v = Math.min(FS_MAX, Math.max(FS_MIN, n)); setFs(v); localStorage.setItem('fontSize', String(v)); };
   const formula = (x: string | number, k: number, text: (t: string) => ReactNode) =>
     typeof x === 'number' ? <FormulaImg key={k} pdf={pdf!} page={page} f={fm!.formulas[x]} scale={(fm!.scale * fs) / 17} onLocate={() => locate(x)} /> : <Fragment key={k}>{text(x)}</Fragment>;
-  const tabs: [Tab, string][] = [['tr', '원서·해석'], ['sum', '요약'], ['ask', '질문'], ['quiz', '퀴즈'], ['find', '찾기'], ['notes', `메모 ${notes.length + words.length || ''}`.trim()],
-    ['cite', '인용·관련 논문'], ['glossary', `용어집 ${glossary ? parseGlossary(glossary).length : ''}`.trim()], ['hidden', `숨은 글자 ${allHidden.length}`]];
+  // The first five tools are on the row; the rest open from 더보기 (which then shows the one in use).
+  const tabs: [Tab, string][] = [['tr', '원서·해석'], ['sum', '요약'], ['ask', '질문'], ['find', '찾기'], ['notes', `메모 ${notes.length + words.length || ''}`.trim()],
+    ['quiz', '퀴즈'], ['cite', '인용·관련 논문'], ['glossary', `용어집 ${glossary ? parseGlossary(glossary).length : ''}`.trim()], ['hidden', `숨은 글자 ${allHidden.length}`]];
+  const extra = tabs.slice(5), extraOn = extra.find(([t]) => t === tab);
+  const tabBtn = ([t, label]: [Tab, string]) => <button key={t} role="tab" aria-selected={tab === t} onClick={() => { setTab(t); setSel(''); closeMenus(); }}>{label}</button>;
 
   return (
     <>
@@ -685,41 +708,55 @@ export default function Reader() {
       )}
 
       <main className="read-wrap">
-        <section className="trbar" aria-label="해석 범위"
-          title={`범위는 파일 장 번호입니다. 한 번에 최대 ${MAX_TRANSLATE_PAGES}장, 이미 해석한 장과 판권·목차·찾아보기·참고문헌 장은 건너뜁니다. 해석은 이 기기에 저장됩니다. Claude 한도를 다 쓰면 무료 엔진(Groq)으로 이어서 해석합니다.`}>
-          <strong>해석 범위</strong>
-          <span className="row">
-            <input type="number" min={1} max={book.pageCount} value={trRange.from} onChange={(e) => setTrRange({ ...trRange, from: Number(e.target.value) })} aria-label="해석 시작 장" />
-            ~
-            <input type="number" min={1} max={book.pageCount} value={trRange.to} onChange={(e) => setTrRange({ ...trRange, to: Number(e.target.value) })} aria-label="해석 끝 장" />
-            장
-          </span>
-          <button className="primary" onClick={() => translateRange(trRange.from, trRange.to)} disabled={!!busy}>범위 해석</button>
-          <span className="muted">예상 {range.pages}장{span > MAX_TRANSLATE_PAGES && `(한 번에 최대 ${MAX_TRANSLATE_PAGES}장)`} · 약 {fmtTokens(range.tokens)} 토큰 · Claude 약 {fmtUsd(range.claudeUsd)} · Groq 무료</span>
-          <label className="row muted"><input type="checkbox" checked={auto} onChange={(e) => { setAuto(e.target.checked); localStorage.setItem('autoTranslate', e.target.checked ? '1' : '0'); }} /> 넘기면 자동 해석</label>
-          <button onClick={openCollected} disabled={!!busy}>해석 모아 보기·저장</button>
-          <span className="engine"><EngineSelect /></span>
-          {skipped && <p className="muted" role="status">{skipped}</p>}
-        </section>
-
+        {/* A short row: the main tools, then menus for what is changed seldom (more tools, view, translation settings). */}
         <div className="toolline">
-          <div className="tabs slim toolrow" role="tablist" aria-label="보기와 도구">
-            {tabs.map(([t, label]) => <button key={t} role="tab" aria-selected={tab === t} onClick={() => { setTab(t); setSel(''); }}>{label}</button>)}
+          <div className="row toolrow">
+            <div className="tabs slim" role="tablist" aria-label="도구">{tabs.slice(0, 5).map(tabBtn)}</div>
+            <details className={`menu${extraOn ? ' on' : ''}`} name="menu">
+              <summary title="퀴즈 · 인용·관련 논문 · 용어집 · 숨은 글자">{extraOn?.[1] ?? '더보기'}</summary>
+              <div className="panel tabs slim" role="tablist" aria-label="도구 더보기">{extra.map(tabBtn)}</div>
+            </details>
           </div>
-          {reading && (
-            <div className="tabs slim layout" role="group" aria-label="보기 방식">
-              <span className="muted" aria-hidden="true">보기</span>
-              {(Object.keys(LAYOUTS) as Lay[]).filter((v) => canImg || v === 'text' || v === 'ko').map((v) => (
-                <button key={v} aria-pressed={lay === v} title={LAYOUTS[v].title} onClick={() => { setLay(v); localStorage.setItem('layout', v); }}>{LAYOUTS[v].label}</button>
-              ))}
-            </div>
-          )}
-          <div className="tabs slim layout size" role="group" aria-label="글자 크기">
-            <button onClick={() => setFont(fs - 1)} disabled={fs <= FS_MIN} aria-label="글자 작게" title="원서·해석 글자 작게">가−</button>
-            <span className="muted" aria-live="polite">{fs}</span>
-            <button onClick={() => setFont(fs + 1)} disabled={fs >= FS_MAX} aria-label="글자 크게" title="원서·해석 글자 크게">가+</button>
+          <div className="row menus">
+            <details className="menu right" name="menu">
+              <summary title="볼 칸(원본 쪽·글자·해석)과 글자 크기">보기</summary>
+              <div className="panel stack">
+                {reading && (
+                  <div className="tabs slim" role="group" aria-label="보기 방식">
+                    {(Object.keys(LAYOUTS) as Lay[]).filter((v) => canImg || v === 'text' || v === 'ko').map((v) => (
+                      <button key={v} aria-pressed={lay === v} title={LAYOUTS[v].title} onClick={() => { setLay(v); localStorage.setItem('layout', v); closeMenus(); }}>{LAYOUTS[v].label}</button>
+                    ))}
+                  </div>
+                )}
+                <div className="row" role="group" aria-label="글자 크기">
+                  <span className="muted">글자 크기</span>
+                  <button onClick={() => setFont(fs - 1)} disabled={fs <= FS_MIN} aria-label="글자 작게" title="원서·해석 글자 작게">가−</button>
+                  <span className="muted" aria-live="polite">{fs}</span>
+                  <button onClick={() => setFont(fs + 1)} disabled={fs >= FS_MAX} aria-label="글자 크게" title="원서·해석 글자 크게">가+</button>
+                </div>
+              </div>
+            </details>
+            <details className="menu right" name="menu">
+              <summary title="여러 장 한꺼번에 해석 · 넘기면 자동 해석 · 해석 모아 보기·저장 · AI 엔진">해석 설정</summary>
+              <section className="panel trbar" aria-label="해석 범위"
+                title={`범위는 파일 장 번호입니다. 한 번에 최대 ${MAX_TRANSLATE_PAGES}장, 이미 해석한 장과 판권·목차·찾아보기·참고문헌 장은 건너뜁니다. 해석은 이 기기에 저장됩니다. Claude 한도를 다 쓰면 무료 엔진(Groq)으로 이어서 해석합니다.`}>
+                <strong>해석 범위</strong>
+                <span className="row">
+                  <input type="number" min={1} max={book.pageCount} value={trRange.from} onChange={(e) => setTrRange({ ...trRange, from: Number(e.target.value) })} aria-label="해석 시작 장" />
+                  ~
+                  <input type="number" min={1} max={book.pageCount} value={trRange.to} onChange={(e) => setTrRange({ ...trRange, to: Number(e.target.value) })} aria-label="해석 끝 장" />
+                  장
+                </span>
+                <button className="primary" onClick={() => { closeMenus(); translateRange(trRange.from, trRange.to); }} disabled={!!busy}>범위 해석</button>
+                <span className="muted">예상 {range.pages}장{span > MAX_TRANSLATE_PAGES && `(한 번에 최대 ${MAX_TRANSLATE_PAGES}장)`} · 약 {fmtTokens(range.tokens)} 토큰 · Claude 약 {fmtUsd(range.claudeUsd)} · Groq 무료</span>
+                <label className="row muted"><input type="checkbox" checked={auto} onChange={(e) => { setAuto(e.target.checked); localStorage.setItem('autoTranslate', e.target.checked ? '1' : '0'); }} /> 넘기면 자동 해석</label>
+                <button onClick={openCollected} disabled={!!busy}>해석 모아 보기·저장</button>
+                <span className="engine"><EngineSelect /></span>
+              </section>
+            </details>
           </div>
         </div>
+        {skipped && <p className="muted skipped" role="status">{skipped}</p>}
 
         <div className={`reader${aligned ? ' aligned' : ''}${colKey === 'ko' ? ' narrow' : ''}`} data-mode={reading ? 'read' : 'tool'} style={readerStyle}
           onPointerDown={swipeStart} onPointerMove={swipeMove} onPointerUp={swipeEnd} onPointerCancel={swipeEnd}
@@ -947,7 +984,11 @@ export default function Reader() {
                 <ul>{cur.hidden.map((h, i) => <li key={i}>&ldquo;{h.text}&rdquo; <span className="muted">— {h.reason}</span></li>)}</ul>
               </div>
             )}
-            <p className="muted">장 넘기기: 빈 곳을 좌우로 끌기(휴대폰은 화면을 옆으로 밀기) 또는 키보드 ←→. 위 &lsquo;보기&rsquo;에서 원본 쪽·글자·해석 중 볼 것을 고르고, 칸 사이 세로줄을 끌면 칸 너비가 바뀝니다(기기에 저장).{textView && paras.length > 0 && ' 원서의 단어나 문장을 드래그해서 고르면 해석·인용 복사·형광펜·단어장 버튼이 나옵니다.'}{fm && ' 수식은 원본 쪽에서 잘라 온 그림(‘원본’ 표시)이고, 해석문에도 AI가 쓴 글자 대신 같은 그림을 넣습니다. 그림을 누르면 원본 쪽에서 위치를 보여 줍니다.'}</p>
+            <p className="muted">
+              {/* a phone shows one column (no lines between columns to drag) */}
+              <span className="on-wide">장 넘기기: 빈 곳을 좌우로 끌기, 키보드 ←→, 오른쪽 아래 ◀ ▶. 칸 사이 세로줄을 끌면 칸 너비가 바뀝니다(기기에 저장). </span>
+              <span className="on-phone">장 넘기기: 화면을 옆으로 밀거나 오른쪽 아래 ◀ ▶. </span>
+              위 &lsquo;보기&rsquo;에서 원본 쪽·글자·해석 중 볼 것과 글자 크기를, &lsquo;해석 설정&rsquo;에서 여러 장 해석과 AI를 고릅니다.{textView && paras.length > 0 && ' 원서의 단어나 문장을 드래그해서 고르면 해석·인용 복사·형광펜·단어장 버튼이 나옵니다.'}{fm && ' 수식은 원본 쪽에서 잘라 온 그림(‘원본’ 표시)이고, 해석문에도 AI가 쓴 글자 대신 같은 그림을 넣습니다. 그림을 누르면 원본 쪽에서 위치를 보여 줍니다.'}</p>
           </div>
         </div>
       </main>

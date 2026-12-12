@@ -112,6 +112,12 @@ function adminReply(auth, body) {
 const browser = await chromium.launch({ env: { ...process.env, LANG: 'C.UTF-8', LC_ALL: 'C.UTF-8' } });
 try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+  // Seldom-changed settings and tools sit in menus (details.menu) above the reader: open one before using what is in it.
+  const openMenu = async (name, pg = page) => { const m = pg.locator('.menus details.menu', { has: pg.locator('summary', { hasText: name }) });
+    if (!(await m.evaluate((d) => d.open))) await m.locator('summary').click(); };
+  const more = async (name, pg = page) => { if (!(await pg.getByRole('tab', { name }).isVisible())) await pg.locator('.toolrow details.menu > summary').click(); await pg.getByRole('tab', { name }).click(); };
+  const layoutBtn = (name, pg = page) => pg.getByRole('group', { name: '보기 방식', includeHidden: true }).getByRole('button', { name, exact: true, includeHidden: true });
+  const pickLayout = async (name, pg = page) => { await openMenu('보기', pg); await layoutBtn(name, pg).click(); };
   page.setDefaultTimeout(10000);
   const sent = [];
   await page.route('**/functions/v1/wonseo-ai', async (route) => { // the AI proxy (tested separately)
@@ -188,9 +194,20 @@ try {
   }
 
   // Ways to read: page image, text and translation side by side, or the translation alone. A dragged column width is kept.
-  const layoutBtn = (name, pg = page) => pg.getByRole('group', { name: '보기 방식' }).getByRole('button', { name, exact: true });
+  // The top row is short: five tools and three menus (더보기, 보기, 해석 설정); a menu closes on a click outside it or Esc.
+  assert.deepEqual(await page.locator('.toolline').locator('button:visible, summary:visible').allInnerTexts(),
+    ['원서·해석', '요약', '질문', '찾기', '메모', '더보기', '보기', '해석 설정']);
+  await openMenu('보기');
+  await page.getByRole('button', { name: '글자 크게' }).waitFor();
+  await page.locator('.bar .title').click();
+  assert.equal(await page.locator('details.menu[open]').count(), 0, 'a click outside closes the menu');
+  await openMenu('해석 설정');
+  await page.keyboard.press('Escape');
+  assert.equal(await page.locator('details.menu[open]').count(), 0, 'Esc closes it');
+  assert.equal(await page.evaluate(() => document.activeElement.textContent), '해석 설정', 'focus back on the menu button');
   assert.equal(await layoutBtn('글자 | 해석').getAttribute('aria-pressed'), 'true', 'text and translation by default');
-  await layoutBtn('원본 쪽 | 글자 | 해석').click();
+  await pickLayout('원본 쪽 | 글자 | 해석');
+  assert.equal(await page.locator('details.menu[open]').count(), 0, 'picking a view closes the menu');
   await page.locator('.page-img canvas').waitFor();
   const [img3, src3, ko3] = await Promise.all(['.page-col', '.original', '.translation'].map((c) => page.locator(c).boundingBox()));
   assert.ok(img3.x + img3.width <= src3.x && src3.x + src3.width <= ko3.x, 'page image, text and translation from left to right');
@@ -220,6 +237,7 @@ try {
   assert.equal(Number(await split.getAttribute('aria-valuenow')), at0 - 2, 'arrow keys move the line too');
   assert.equal(await page.getByLabel('파일 장 번호로 이동').inputValue(), '1', 'resizing does not turn the page');
   // Text size: original and translation grow together (kept on the device too).
+  await openMenu('보기');
   await page.getByRole('button', { name: '글자 크게' }).click();
   await page.getByRole('button', { name: '글자 크게' }).click();
   for (const c of ['.original p', '.translation p']) assert.equal(await page.locator(c).first().evaluate((e) => getComputedStyle(e).fontSize), '19px', c);
@@ -229,18 +247,20 @@ try {
   assert.equal(await layoutBtn('원본 쪽 | 글자 | 해석').getAttribute('aria-pressed'), 'true', 'the choice is kept');
   assert.ok(Math.abs((await page.locator('.original').boundingBox()).width - srcW) < 2, 'and so are the widths');
   assert.equal(await page.locator('.original p').first().evaluate((e) => getComputedStyle(e).fontSize), '19px', 'and the text size');
+  await openMenu('보기');
   await page.getByRole('button', { name: '글자 작게' }).click();
   await page.getByRole('button', { name: '글자 작게' }).click();
+  await page.keyboard.press('Escape');
   // Page buttons float at the bottom right.
   const pg = await page.getByRole('navigation', { name: '장 이동' }).boundingBox(), vw = page.viewportSize();
   assert.ok(Math.abs(pg.x + pg.width - (vw.width - 16)) < 2 && Math.abs(pg.y + pg.height - (vw.height - 16)) < 2, `page buttons at the bottom right: ${JSON.stringify(pg)}`);
   await page.waitForFunction(() => document.querySelector('.page-img canvas').height !== 150); // drawn (150: an empty canvas)
   if (shots) await page.screenshot({ path: join(shots, '2b-three-columns.png') });
-  await layoutBtn('해석만').click();
+  await pickLayout('해석만');
   await page.locator('.translation').getByText('세포는 생명의 기본 단위입니다.').waitFor();
   assert.equal(await page.locator('.original, .page-col').count(), 0, 'translation only');
   if (shots) await page.screenshot({ path: join(shots, '2c-translation-only.png') });
-  await layoutBtn('글자 | 해석').click();
+  await pickLayout('글자 | 해석');
   await page.locator('.reader.aligned').waitFor();
 
   // Turning the page by dragging sideways on blank space; a mouse drag over text still selects it.
@@ -260,12 +280,14 @@ try {
   await page.getByRole('tab', { name: '해석' }).click(); // dismisses the selection bar
 
   // Range translation skips cached pages; collected view and download.
+  await openMenu('해석 설정');
   await page.getByLabel('해석 시작 장').fill('1');
   await page.getByLabel('해석 끝 장').fill('2');
   await page.getByText(/^예상 2장 · 약 [\d,]+ 토큰 · Claude 약 /).waitFor();
   await page.getByRole('button', { name: '범위 해석' }).click();
   await page.getByRole('status').filter({ hasText: '범위 해석을 마쳤습니다: 새로 해석한 장 1장' }).waitFor();
   assert.equal(sent.length - before, 1, 'only the untranslated page is sent');
+  await openMenu('해석 설정');
   await page.getByRole('button', { name: '해석 모아 보기·저장' }).click();
   await page.getByText('해석한 장 2/2').waitFor();
   const download = page.waitForEvent('download');
@@ -282,6 +304,7 @@ try {
   assert.equal(await page.locator('.original mark').count(), 1);
 
   // Switch to the free engine; later requests carry it.
+  await openMenu('해석 설정');
   await page.getByLabel('AI 엔진').selectOption('groq');
   // Range summary with clickable citation.
   await page.getByRole('tab', { name: '요약' }).click();
@@ -298,7 +321,7 @@ try {
   await page.getByLabel('서재의 모든 책').check();
   await page.getByRole('button', { name: '질문하기' }).click();
   await page.getByRole('button', { name: '[#2 1장]' }).waitFor();
-  await page.getByRole('status').filter({ hasText: 'Claude 사용량을 다 써서' }).first().waitFor();
+  await page.locator('.toast', { hasText: 'Claude 사용량을 다 써서' }).waitFor(); // said where it is seen: the engine picker is in a closed menu
   const askBody = sent.find((b) => b.task === 'ask');
   assert.match(askBody.text, /\[#1 p\.2\]/);
   if (shots) await page.screenshot({ path: join(shots, '3-ask.png') });
@@ -343,7 +366,7 @@ try {
     route.fulfill({ json: { message: { type: 'journal-article', title: ['Cells and Energy'], author: [{ given: 'Ann', family: 'Smith' }, { given: 'Bo', family: 'Lee' }],
       issued: { 'date-parts': [[2020]] }, 'container-title': ['Journal of Biology'], volume: '12', issue: '3', page: '45-67', DOI: '10.1000/bio.2020.1' } } });
   });
-  await page.getByRole('tab', { name: '인용' }).click();
+  await more('인용');
   assert.equal(await page.getByLabel('DOI 또는 ISBN').inputValue(), '', 'no DOI or ISBN in this file');
   await page.getByLabel('DOI 또는 ISBN').fill('https://doi.org/10.1000/bio.2020.1');
   await page.getByRole('button', { name: '서지 정보 가져오기' }).click();
@@ -422,7 +445,7 @@ try {
   assert.deepEqual(sent.findLast((b) => b.task === 'keywords'), { task: 'keywords', engine: 'groq', question: '빛을 에너지로' });
 
   // Quiz: pasted questions are split, related pages show at once, then the AI answer with its page.
-  await page.getByRole('tab', { name: '퀴즈' }).click();
+  await more('퀴즈');
   await page.getByLabel('퀴즈 문제').fill('1. Which organelle produces energy?\na) nucleus\nb) mitochondria\n2. 광합성이란?');
   const quizFrom = sent.length;
   await page.getByRole('button', { name: '빠르게 찾기' }).click();
@@ -445,7 +468,7 @@ try {
   assert.equal(sent.length, quizCount);
 
   // Hidden list → page image with red boxes.
-  await page.getByRole('tab', { name: /숨은 글자/ }).click();
+  await more(/숨은 글자/);
   await page.locator('.hits li button').first().click();
   await page.locator('.hidden-box').first().waitFor();
   if (shots) await page.screenshot({ path: join(shots, '4-hidden.png') });
@@ -461,7 +484,7 @@ try {
   await page.getByRole('tab', { name: '메모' }).click();
   assert.equal(await page.getByLabel('1장 메모').inputValue(), '세포의 발전소');
   await page.getByText('단어장 1개').waitFor();
-  await page.getByRole('tab', { name: '인용' }).click();
+  await more('인용');
   assert.match(await page.getByLabel('참고문헌').textContent(), /^Smith, A\., & Lee, B\. \(2021\)/);
 
 
@@ -481,10 +504,10 @@ try {
   const hwpText = await page.locator('.original').innerText();
   assert.ok(!hwpText.includes('칠득이') && !hwpText.includes('팔푼이'), 'hidden 한글 text kept out of the reading text');
   assert.match(await page.locator('.hidden-list').innerText(), /칠득이[\s\S]*배경과 같은 색[\s\S]*팔푼이[\s\S]*작은/);
-  assert.equal(await page.getByRole('button', { name: /원본 쪽/ }).count(), 0, 'no page image for 한글 files');
+  assert.equal(await page.getByRole('button', { name: /원본 쪽/, includeHidden: true }).count(), 0, 'no page image for 한글 files');
   await page.getByRole('tab', { name: '해석' }).click(); // opened from search, so the 찾기 tab was showing
   await page.getByText('한국어 쪽이라 해석이 필요 없습니다.').waitFor();
-  assert.deepEqual(await page.getByRole('group', { name: '보기 방식' }).getByRole('button').allInnerTexts(), ['글자 | 해석', '해석만'], 'no page image to choose for 한글 files');
+  assert.deepEqual(await page.getByRole('group', { name: '보기 방식', includeHidden: true }).getByRole('button', { includeHidden: true }).allTextContents(), ['글자 | 해석', '해석만'], 'no page image to choose for 한글 files');
   assert.equal(await page.getByRole('button', { name: /장 해석하기/ }).count(), 0, 'no translate button on a Korean page');
   if (shots) await page.screenshot({ path: join(shots, '6-hwpx.png') });
   // Korean question words reach the ranker: the excerpt sent to the AI is this page.
@@ -522,7 +545,7 @@ try {
   await goTo(1);
 
   // Quiz from a screenshot: its text fills the quiz box, then related pages are found (English and Korean questions).
-  await page.getByRole('tab', { name: '퀴즈' }).click();
+  await more('퀴즈');
   await page.getByLabel('AI가 정답과 근거도 찾기').uncheck();
   await page.getByLabel('문제 사진·캡처 넣기').setInputFiles('tests/fixtures/quiz.png');
   await page.waitForFunction(() => /엽록체/.test(document.querySelector('textarea[aria-label="퀴즈 문제"]')?.value ?? ''), null, { timeout: 60000 });
@@ -541,12 +564,14 @@ try {
   await page.locator('input[type=file][accept*=pdf]').setInputFiles(bookD);
   await page.getByRole('link', { name: 'Two Columns' }).click();
   assert.match(await page.locator('.original').innerText({ timeout: 30000 }), /^Left column sentence one begins the first argument[\s\S]*The left column ends its paragraph now\.\s+Right column opens a different topic[\s\S]*also ends its paragraph\./);
+  await openMenu('해석 설정');
   await page.getByLabel('해석 시작 장').fill('1');
   await page.getByLabel('해석 끝 장').fill('3');
   const rangeFrom = sent.length;
   await page.getByRole('button', { name: '범위 해석' }).click();
   await page.getByText('건너뛴 장: 판권 1장, 참고문헌 1장 (필요하면 그 장에서 따로 해석)').waitFor();
   await page.getByRole('status').filter({ hasText: '범위 해석을 마쳤습니다' }).waitFor();
+  await openMenu('해석 설정');
   await page.getByRole('button', { name: '해석 모아 보기·저장' }).click();
   await page.getByText('해석한 장 1/3').waitFor();
   const rangeSent = sent.slice(rangeFrom).filter((b) => b.task === 'translate');
@@ -580,7 +605,7 @@ try {
   await page.locator('.formula-box.on').waitFor();
   assert.equal(await layoutBtn('원본 쪽 | 해석').getAttribute('aria-pressed'), 'true', 'the page image opens');
   if (shots) await page.screenshot({ path: join(shots, '7c-formula-on-page.png') });
-  await layoutBtn('글자 | 해석').click();
+  await pickLayout('글자 | 해석');
   // A translation saved before markers, whose formula the AI rewrote: the reader says so, and translating again fixes it.
   await page.evaluate(async () => {
     const db = await new Promise((ok) => { const q = indexedDB.open('wonseo-reader', 1); q.onsuccess = () => ok(q.result); });
@@ -655,7 +680,7 @@ try {
   await p2.getByText('세포는 생명의 기본 단위입니다.').first().waitFor();
   await p2.locator('.original mark.hl').waitFor();
   await p2.getByText('백업에서 가져온 책이라 원본 PDF가 이 기기에 없습니다').waitFor();
-  assert.equal(await p2.getByRole('button', { name: /원본 쪽/ }).count(), 0, 'no page image without the PDF');
+  assert.equal(await p2.getByRole('button', { name: /원본 쪽/, includeHidden: true }).count(), 0, 'no page image without the PDF');
   await p2.getByRole('tab', { name: '메모' }).click();
   assert.equal(await p2.getByLabel('1장 메모').inputValue(), '세포의 발전소');
   await p2.getByRole('link', { name: '← 서재' }).click();
@@ -666,7 +691,7 @@ try {
   await p2.getByText('백업에서 가져온 책에 이 파일을 붙였습니다').waitFor({ timeout: 30000 });
   assert.equal(await bioCard.getByText(/원본 PDF 없음/).count(), 0);
   await p2.getByRole('link', { name: '그 책 열기' }).click();
-  await layoutBtn('원본 쪽 | 해석', p2).click();
+  await pickLayout('원본 쪽 | 해석', p2);
   await p2.locator('.page-img canvas').waitFor();
   assert.equal(otherAi.length, 0, 'the other device sent nothing to the AI');
   if (shots) await p2.screenshot({ path: join(shots, '5c-other-device.png') });
@@ -697,7 +722,7 @@ try {
   await page.getByRole('button', { name: '인용 복사' }).click();
   await page.getByRole('status').filter({ hasText: '복사했습니다' }).waitFor();
   assert.equal(await clip(), '"Enzymes speed up chemical reactions." ("Printed Reader", n.d., p. 4)', 'a quote cites the printed page (4), not the file page (6)');
-  await page.getByRole('tab', { name: '퀴즈' }).click();
+  await more('퀴즈');
   await page.getByLabel('AI가 정답과 근거도 찾기').uncheck();
   await page.getByLabel('퀴즈 문제').fill('5쪽에서 무엇을 만드나?');
   await page.getByRole('button', { name: '빠르게 찾기' }).click();
@@ -710,9 +735,14 @@ try {
   const phone = page; // same context: books live in this browser profile's IndexedDB
   await phone.setViewportSize({ width: 390, height: 844 });
   await phone.getByText('Opportunity cost is the value').waitFor();
-  await phone.getByLabel('해석 시작 장').waitFor(); // the range bar is on top
   assert.ok(await phone.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'no sideways scrolling on a phone');
   if (shots) await phone.screenshot({ path: join(shots, '5-phone.png') });
+  assert.ok(await phone.getByText('장 넘기기: 화면을 옆으로 밀거나').isVisible() && !(await phone.getByText(/칸 사이 세로줄/).isVisible()), 'the phone hint has no column lines');
+  await openMenu('해석 설정', phone); // a menu opens across the phone screen
+  const trPanel = await phone.getByRole('region', { name: '해석 범위' }).boundingBox();
+  assert.ok(trPanel.x >= 0 && trPanel.x + trPanel.width <= 390 && trPanel.width > 300, `the settings panel fits the phone: ${JSON.stringify(trPanel)}`);
+  if (shots) await phone.screenshot({ path: join(shots, '5b-phone-menu.png') });
+  await phone.keyboard.press('Escape');
   await phone.getByRole('tab', { name: '요약' }).click(); // a tool takes the whole phone screen
   await phone.getByRole('button', { name: '범위 요약' }).waitFor();
   assert.equal(await phone.getByText('Opportunity cost is the value').isVisible(), false);
