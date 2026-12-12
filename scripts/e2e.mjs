@@ -120,7 +120,7 @@ try {
     sent.push(body);
     if (body.task === 'admin') return route.fulfill(adminReply(route.request().headers().authorization, body));
     const replies = {
-      translate: body.text?.includes('K0 + C') ? body.text.split('\n\n').map((p) => (p.includes('K0 + C') ? p : `번역: ${p}`)).join('\n\n') // formulas copied as they are
+      translate: body.text?.includes('⟦F') ? body.text.split('\n\n').map((p) => `번역: ${p}`).join('\n\n') // formula markers kept
         : '세포는 생명의 기본 단위입니다.\n\n미토콘드리아는 에너지를 만듭니다.',
       summarize: '- 세포는 생명의 기본 단위다 [p.1]\n- 광합성은 빛을 화학 에너지로 바꾼다 [p.2]',
       keywords: 'photosynthesis, light, energy',
@@ -496,22 +496,43 @@ try {
   assert.match(rangeSent[0].text, /^Left column/);
   await page.getByRole('link', { name: '← 서재' }).click();
 
-  // Display formulas: shown from the page image in the original and, where the translation kept the formula, there too.
+  // Display formulas: shown from the page image in the original, marked 원본; the AI gets a marker, never the formula, and
+  // the translation shows the same picture. A click points the formula out on the page image.
   await page.locator('input[type=file][accept*=pdf]').setInputFiles(bookE);
   await page.getByRole('link', { name: 'Formula Paper' }).click();
-  const srcF = page.locator('.original canvas.formula');
+  const srcF = page.locator('.original button.formula');
   await srcF.waitFor();
   assert.equal(await srcF.count(), 1, 'the two equation lines make one picture');
-  assert.match(await srcF.getAttribute('aria-label'), /H0 - E0 = K0 \+ C H1 - E1 = K1 \+ C/);
+  assert.match(await srcF.getAttribute('aria-label'), /원본 쪽 그림: H0 - E0 = K0 \+ C H1 - E1 = K1 \+ C/);
+  assert.equal(await srcF.locator('.tag').innerText(), '원본');
   const fText = await page.locator('.original').innerText();
   assert.ok(fText.includes('so we can put:') && fText.includes('because C does not change') && !fText.includes('K0 + C'), 'the formula is not repeated as text');
-  await page.waitForFunction(() => { const c = document.querySelector('.original canvas.formula'); const d = c?.getContext('2d').getImageData(0, 0, c.width, c.height).data;
-    return !!d && c.width > 100 && d.some((v, i) => i % 4 === 0 && v < 100); }); // drawn from the page: dark ink
+  await page.waitForFunction(() => { const c = document.querySelector('.original .formula canvas'); const d = c?.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+    return !!d && c.width > 100 && c.width * c.height < 4e6 && d.some((v, i) => i % 4 === 0 && v < 100); }); // drawn from the page: dark ink, only the box
+  const sentBefore = sent.length;
   await page.getByRole('button', { name: '1장 해석하기' }).click();
-  await page.locator('.translation canvas.formula').waitFor();
+  await page.locator('.translation button.formula').waitFor();
+  const trAsk = sent.slice(sentBefore).find((b) => b.task === 'translate');
+  assert.ok(trAsk.text.includes('⟦F1⟧ because C') && !trAsk.text.includes('K0'), `the AI gets a marker, not the formula: ${JSON.stringify(trAsk.text)}`);
   const fKo = await page.locator('.translation').innerText();
-  assert.ok(fKo.includes('번역: ') && !fKo.includes('K0 + C'));
+  assert.ok(fKo.includes('번역: ') && !fKo.includes('K0 + C') && !fKo.includes('⟦'));
+  assert.equal(await page.locator('.col-head .note').count(), 0, 'every formula made it into the translation');
   if (shots) await page.screenshot({ path: join(shots, '7b-formula.png') });
+  await page.locator('.translation button.formula').click();
+  await page.locator('.formula-box.on').waitFor();
+  assert.equal(await page.getByRole('button', { name: '원본 쪽 보기' }).getAttribute('aria-selected'), 'true', 'the page image opens');
+  if (shots) await page.screenshot({ path: join(shots, '7c-formula-on-page.png') });
+  await page.getByRole('button', { name: '글자로 보기' }).click();
+  // A translation saved before markers, whose formula the AI rewrote: the reader says so, and translating again fixes it.
+  await page.evaluate(async () => {
+    const db = await new Promise((ok) => { const q = indexedDB.open('wonseo-reader', 1); q.onsuccess = () => ok(q.result); });
+    await new Promise((ok) => { const tx = db.transaction('cache', 'readwrite'); tx.objectStore('cache').put('예전 해석: 다음과 같이 쓸 수 있다: H₀ − E₀ = K₀ + C', `${location.pathname.split('/').pop()}:tr:1`); tx.oncomplete = ok; });
+  });
+  await page.reload();
+  await page.getByText(/수식 1개는 해석문에 원본 그림으로 넣지 못해/).waitFor();
+  await page.getByRole('button', { name: '다시 해석' }).click();
+  await page.locator('.translation button.formula').waitFor();
+  assert.equal(await page.locator('.col-head .note').count(), 0);
   await page.getByRole('link', { name: '← 서재' }).click();
 
   // The same file again opens the copy that has its translations instead of adding an empty duplicate.

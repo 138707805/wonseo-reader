@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { toParagraphs, inkContrast, hiddenReason, searchPages, rankPages, chunkPages, stripZeroWidth, isKorean, questionWords, edgeRepeats, translateEstimate, fmtTokens, fmtUsd, splitQuiz, bestSentence, ocrText, needsOcr, brokenText, pageNumberIn, detectPageNumbers, fileForPrinted, printedLabel, columnOrder, pageKind, parseGlossary, glossaryFor, glossarySample, pageEdges, groupLines, isMathLine, formulaBlocks, withFormulas, untag } from './text.ts';
+import { toParagraphs, inkContrast, hiddenReason, searchPages, rankPages, chunkPages, stripZeroWidth, isKorean, questionWords, edgeRepeats, translateEstimate, fmtTokens, fmtUsd, splitQuiz, bestSentence, ocrText, needsOcr, brokenText, pageNumberIn, detectPageNumbers, fileForPrinted, printedLabel, columnOrder, pageKind, parseGlossary, glossaryFor, glossarySample, pageEdges, groupLines, isMathLine, formulaBlocks, withFormulas, protectFormulas, untag } from './text.ts';
 
 test('toParagraphs splits on big gaps and re-joins hyphens', () => {
   const out = toParagraphs([
@@ -246,7 +246,7 @@ test('formulaBlocks joins formula lines and their equation number into one box',
   const fs = formulaBlocks([l('because the energy of the body changes we can put', 760), l('H0 − E0 = K0 + C', 730, 150, 250), l('H1 − E1 = K1 + C', 715, 150, 250), l('(1)', 715, 500, 515), l('since C does not change during the emission of light.', 690), l('x = 10', 600)]);
   assert.equal(fs.length, 2);
   assert.deepEqual(fs[0].lines, ['H0 − E0 = K0 + C', 'H1 − E1 = K1 + C', '(1)']);
-  assert.deepEqual(fs[0].rect, [150, 712, 515, 743]);
+  assert.deepEqual(fs[0].rect, [147, 712, 518, 743], 'padded by 0.3 line heights on every side');
   assert.deepEqual(fs[1].lines, ['x = 10'], 'far below: a separate formula');
 });
 
@@ -261,6 +261,17 @@ test('withFormulas puts each formula once where its text was, in the original an
   assert.deepEqual(withFormulas(['As (3) below shows, mass is energy.', 'E = mc2 (3)', 'From (3) we see that.'], g),
     [['As (3) below shows, mass is energy.'], [0], ['From (3) we see that.']], 'prose citing the equation number keeps it; the formula stays in its own paragraph');
   assert.deepEqual(withFormulas(['E = mc2', '(3)'], g), [[0], []], 'an equation number split off into a paragraph of its own is dropped');
+});
+
+test('protectFormulas sends a marker instead of each formula and puts the formula back in the translation', () => {
+  const f = [{ lines: ['H# − E# = K# + C', 'H$ − E$ = K$ + C'] }, { lines: ['E = mc2', '(3)'] }];
+  const page = 'So we can put: H# − E# = K# + C H$ − E$ = K$ + C because C does not change.\n\nE = mc2\n\n(3)\n\nFrom (3) we see that.';
+  const p = protectFormulas(page, f);
+  assert.equal(p.text, 'So we can put: ⟦F1⟧ because C does not change.\n\n⟦F2⟧\n\n⟦F2⟧\n\nFrom (3) we see that.', 'two lines of one formula make one marker; a cited number stays');
+  const ko = p.restore('다음과 같이 쓸 수 있다: ⟦F1⟧ 빛을 내는 동안 C는 변하지 않기 때문이다.\n\n⟦ F2 ⟧\n\n⟦F2⟧\n\n(3)에서 알 수 있다. ⟦F9⟧');
+  assert.deepEqual(withFormulas(ko.split('\n\n'), f), [['다음과 같이 쓸 수 있다: ', 0, ' 빛을 내는 동안 C는 변하지 않기 때문이다.'], [1], [], ['(3)에서 알 수 있다. ⟦F9⟧']],
+    'the translation shows the same pictures in the same rows; an unknown marker is left as it is');
+  assert.equal(protectFormulas('No formula here.', []).text, 'No formula here.');
 });
 
 test('untag drops a stray translation tag', () => {

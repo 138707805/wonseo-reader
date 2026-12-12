@@ -65,10 +65,16 @@ button.slim { padding: 3px 10px; font-size: 14px; }
 .reader { cursor: grab; transition: transform .15s; }
 .reader p, .reader li, .reader .tool { cursor: auto; }
 .reader[data-mode=read], .reader[data-mode=tool] > :not(.tool) { touch-action: pan-y pinch-zoom; }
-/* a formula cut from the page image, on the page's own colour */
+/* a formula cut from the page image, on the page's own colour; '원본' marks it, a click points it out on the page image */
 .original p:empty, .translation p:empty { margin: 0; } /* the rest of a formula shown in the paragraph before */
-canvas.formula { display: block; max-width: 100%; height: auto; margin: 4px auto; mix-blend-mode: multiply; }
-@media (prefers-color-scheme: dark) { canvas.formula { filter: invert(1) hue-rotate(180deg); mix-blend-mode: screen; } }
+button.formula { position: relative; display: block; max-width: 100%; margin: 10px auto 6px; padding: 2px 6px; background: none; border: 1px dashed transparent; border-radius: 6px; }
+button.formula:hover, button.formula:focus-visible { border-color: var(--accent); }
+button.formula canvas { display: block; max-width: 100%; height: auto; mix-blend-mode: multiply; }
+button.formula .tag { position: absolute; top: -9px; right: -4px; padding: 0 4px; font-size: 11px; line-height: 16px; color: var(--muted); background: var(--bg); border: 1px solid var(--line); border-radius: 4px; }
+@media (prefers-color-scheme: dark) { button.formula canvas { filter: invert(1) hue-rotate(180deg); mix-blend-mode: screen; } }
+.formula-box { position: absolute; border: 2px dashed var(--accent); border-radius: 4px; pointer-events: none; }
+.formula-box.on { border-style: solid; background: #2c5fb31f; box-shadow: 0 0 0 4px #2c5fb340; }
+.col-head .note { flex-basis: 100%; margin: 0; color: var(--danger); }
 .after > * { margin: 16px 0 0; }
 .tool { grid-column: 2; grid-row: 1 / span 3; min-width: 0; }
 .reader[data-mode=tool] { grid-template-rows: auto auto 1fr; }
@@ -118,7 +124,7 @@ blockquote { margin: 0; padding-left: 12px; border-left: 3px solid var(--hl); fo
   .reader.aligned .original > *, .reader.aligned .translation > * { order: var(--o); }
   .reader.aligned .original > p { margin-bottom: 4px; color: var(--muted); font-size: 15px; line-height: 1.55; }
   .reader.aligned .translation > p { margin-bottom: 1.4em; }
-  .reader.aligned .spacer, .reader[data-mode=tool] > :not(.tool) { display: none; }
+  .reader.aligned .spacer, .reader.aligned .original > p.twin, .reader[data-mode=tool] > :not(.tool) { display: none; }
   .reader.aligned .after { order: 99999; }
 }
 table { border-collapse: collapse; width: 100%; font-size: 14px; }

@@ -85,8 +85,9 @@ const TASKS: Record<string, string> = {
     'opening and closing fragments in full, as the matching part of those sentences. <glossary>, when given, lists terms as "English => 한국어": ' +
     'use exactly those Korean renderings every time. ' +
     'Give exactly one Korean paragraph for each paragraph of the text (paragraphs are separated by blank lines), in the same order. ' +
-    'Keep numbers, footnote marks and names. Copy formulas and equations character for character as they appear, even if a symbol looks wrong: ' +
-    'the reader shows them from the page image. Put the whole translation inside <translation></translation> tags: ' +
+    'Keep numbers, footnote marks and names. A marker like ⟦F1⟧ stands for a formula the reader shows from the page image: ' +
+    'keep every marker exactly as written, once, at the matching place in the Korean sentence. Copy any other formula or equation character ' +
+    'for character as it appears, even if a symbol looks wrong. Put the whole translation inside <translation></translation> tags: ' +
     'anything outside the tags is thrown away. ' +
     'Use the plain written style (-다) throughout, as in a published Korean translation, and write only Korean Hangul ' +
     '(plus the English terms kept in parentheses): never Japanese or Chinese characters.',

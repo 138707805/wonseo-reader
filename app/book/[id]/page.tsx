@@ -2,9 +2,9 @@
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode } from 'react';
-import { all, get, put, type Book } from '@/lib/db';
+import { all, get, put, type Book, type Page } from '@/lib/db';
 import { ai, getStatus, type Price } from '@/lib/ai';
-import { bestSentence, chunkPages, detectPageNumbers, fileForPrinted, fmtTokens, fmtUsd, isKorean, needsOcr, printedLabel, questionWords, rankPages, searchPages, splitQuiz, translateEstimate, glossaryFor, glossarySample, pageEdges, pageKind, parseGlossary, PAGE_KIND_LABEL, untag, withFormulas, type Formula } from '@/lib/text';
+import { bestSentence, chunkPages, detectPageNumbers, fileForPrinted, fmtTokens, fmtUsd, isKorean, needsOcr, printedLabel, questionWords, rankPages, searchPages, splitQuiz, translateEstimate, glossaryFor, glossarySample, pageEdges, pageKind, parseGlossary, PAGE_KIND_LABEL, protectFormulas, untag, withFormulas, type Formula } from '@/lib/text';
 import type { Pdf } from '@/lib/pdf';
 import { Rich } from '@/components/Rich';
 import { EngineSelect } from '@/components/EngineSelect';
@@ -30,14 +30,30 @@ function Highlight({ text, q, marks = [] }: { text: string; q: string; marks?: s
   return <>{text.split(re).map((s, i) => (i % 2 ? <mark key={i} className={s.toLowerCase() === qs.toLowerCase() ? undefined : 'hl'}>{s}</mark> : s))}</>;
 }
 
-/** A display formula cut from the page image: its text from the PDF is often wrong (flattened fractions, unmapped symbols). */
-function FormulaImg({ pdf, page, f, scale }: { pdf: Pdf; page: number; f: Formula; scale: number }) {
+/** A page's display formulas: none for a scanned page (its text came from OCR) or a book without its PDF. */
+async function pageFormulas(pdf: Pdf | null, pg: Page | undefined, n: number) {
+  if (!pdf || !pg || pg.ocr) return null;
+  const { scanFormulas } = await import('@/lib/pdf');
+  return scanFormulas(pdf, n, pg.hidden.map((h) => h.text));
+}
+
+/**
+ * A display formula cut from the page image: its text from the PDF is often wrong (flattened fractions, unmapped symbols).
+ * Marked '원본' so it is not taken for the AI's work; a click shows where it is on the page.
+ */
+function FormulaImg({ pdf, page, f, scale, onLocate }: { pdf: Pdf; page: number; f: Formula; scale: number; onLocate: () => void }) {
   const ref = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
     import('@/lib/pdf').then(({ drawFormula }) => ref.current && drawFormula(pdf, page, f.rect, scale, ref.current)).catch(() => {});
   }, [pdf, page, f, scale]);
   const w = (f.rect[2] - f.rect[0]) * scale, h = (f.rect[3] - f.rect[1]) * scale;
-  return <canvas ref={ref} className="formula" width={Math.ceil(w)} height={Math.ceil(h)} style={{ width: w }} role="img" aria-label={`수식(원본 쪽 그림): ${f.lines.join(' ')}`} />;
+  return (
+    <button type="button" className="formula" onClick={onLocate} title="원본 PDF 쪽에서 잘라 온 그림입니다(PDF 글자로는 수식이 자주 깨짐). 누르면 원본 쪽에서 위치를 보여 줍니다."
+      aria-label={`수식, 원본 쪽 그림: ${f.lines.join(' ')}. 누르면 원본 쪽에서 위치를 보여 줍니다`}>
+      <canvas ref={ref} width={Math.ceil(w)} height={Math.ceil(h)} style={{ width: w }} aria-hidden="true" />
+      <span className="tag" aria-hidden="true">원본</span>
+    </button>
+  );
 }
 
 export default function Reader() {
@@ -96,6 +112,8 @@ export default function Reader() {
   const textRef = useRef<HTMLDivElement>(null);
   const swipe = useRef<{ x: number; y: number; sel: string } | null>(null);
   const [math, setMath] = useState<{ page: number; scale: number; formulas: Formula[] } | null>(null);
+  const [spot, setSpot] = useState<number | null>(null); // the formula to point out on the page image
+  const spotRef = useRef<HTMLDivElement>(null);
   const pageRef = useRef(1);
   pageRef.current = page;
 
@@ -189,7 +207,7 @@ export default function Reader() {
     if (!book) return;
     localStorage.setItem(`last:${id}`, String(page));
     history.replaceState(null, '', `?p=${page}${query ? `&q=${encodeURIComponent(query)}` : ''}`);
-    setTr(null); setErr(''); setSel('');
+    setTr(null); setErr(''); setSel(''); setSpot(null);
     get<string>('cache', `${id}:tr:${page}`).then((t) => {
       if (t) setTr(untag(t));
       else if (auto && book.pages[page - 1].text && !isKorean(book.pages[page - 1].text)) translate();
@@ -199,13 +217,13 @@ export default function Reader() {
 
   // Display formulas of this page, found again in its text layer (a quick read; nothing is stored).
   useEffect(() => {
-    const pg = book?.pages[page - 1];
-    if (!pdf || !pg || pg.ocr) { setMath(null); return; }
     let alive = true;
-    import('@/lib/pdf').then(({ scanFormulas }) => scanFormulas(pdf, page, pg.hidden.map((h) => h.text)))
-      .then((r) => { if (alive) setMath({ page, ...r }); }, () => { if (alive) setMath(null); });
+    pageFormulas(pdf, book?.pages[page - 1], page).then((r) => { if (alive) setMath(r && { page, ...r }); }, () => { if (alive) setMath(null); });
     return () => { alive = false; };
   }, [pdf, page, book]);
+
+  // A formula picked in the text is pointed out on the page image once it is drawn.
+  useEffect(() => { if (view === 'image' && spot !== null) spotRef.current?.scrollIntoView({ block: 'center', behavior: 'smooth' }); }, [view, spot, scale]);
 
   // Draw the page image when shown.
   useEffect(() => {
@@ -309,10 +327,14 @@ export default function Reader() {
     return g;
   }
 
-  /** One page, with the edges of its neighbours (sentences cut at a page break) and the glossary terms it uses. */
+  /**
+   * One page, with the edges of its neighbours (sentences cut at a page break) and the glossary terms it uses. Display
+   * formulas go as markers and come back as the PDF's own text, so the translation shows the original's picture, untouched.
+   */
   async function translatePage(p: number, g: string) {
     const ps = book!.pages, text = ps[p - 1].text;
-    return ai('translate', { text, context: pageEdges(ps[p - 2]?.text, ps[p]?.text), glossary: glossaryFor(parseGlossary(g), text) }, onWait).then(untag);
+    const { text: sent, restore } = protectFormulas(text, (await pageFormulas(pdf, ps[p - 1], p).catch(() => null))?.formulas ?? []);
+    return ai('translate', { text: sent, context: pageEdges(ps[p - 2]?.text, ps[p]?.text), glossary: glossaryFor(parseGlossary(g), text) }, onWait).then((t) => restore(untag(t)));
   }
 
   function translate() {
@@ -503,6 +525,13 @@ export default function Reader() {
     go(page + (dx < 0 ? 1 : -1));
   }
 
+  /** Point out formula k on the page image (the reader checks the picture against the page). */
+  function locate(k: number) {
+    setSpot(k);
+    setView('image');
+    if (matchMedia('(max-width: 800px)').matches) setTab('tr');
+  }
+
   /** Show a page from a tool. A phone has room for one of them, so it goes back to reading. */
   function openPage(p: number, v?: 'text' | 'image') {
     go(p);
@@ -538,10 +567,14 @@ export default function Reader() {
     return translateEstimate(book.pages.slice(a - 1, b).map((p) => p.text), price);
   })();
   // Formulas come from the page image; the same formula text in the translation is replaced by the same picture.
-  const fm = pdf && textView && math?.page === page && math.formulas.length ? math : null;
+  const fm = pdf && math?.page === page && math.formulas.length ? math : null;
   const srcPieces = fm ? withFormulas(paras, fm.formulas) : null, koPieces = fm ? withFormulas(ko, fm.formulas) : null;
+  const pics = (ps: (string | number)[][] | null) => new Set(ps?.flat().filter((x) => typeof x === 'number'));
+  // phone: a paragraph that is only the same picture in both columns would show twice in a row
+  const twin = (i: number) => aligned && !!koPieces?.[i].every((x) => typeof x === 'number') && koPieces[i].join() === srcPieces?.[i].join();
+  const koPics = pics(koPieces), lost = tr ? [...pics(srcPieces)].filter((k) => !koPics.has(k)).length : 0; // shown in the original only
   const formula = (x: string | number, k: number, text: (t: string) => ReactNode) =>
-    typeof x === 'number' ? <FormulaImg key={k} pdf={pdf!} page={page} f={fm!.formulas[x]} scale={fm!.scale} /> : <Fragment key={k}>{text(x)}</Fragment>;
+    typeof x === 'number' ? <FormulaImg key={k} pdf={pdf!} page={page} f={fm!.formulas[x]} scale={fm!.scale} onLocate={() => locate(x)} /> : <Fragment key={k}>{text(x)}</Fragment>;
   const tabs: [Tab, string][] = [['tr', '원서·해석'], ['sum', '요약'], ['ask', '질문'], ['quiz', '퀴즈'], ['find', '찾기'], ['notes', `메모 ${notes.length + words.length || ''}`.trim()],
     ['cite', '인용·관련 논문'], ['glossary', `용어집 ${glossary ? parseGlossary(glossary).length : ''}`.trim()], ['hidden', `숨은 글자 ${allHidden.length}`]];
 
@@ -629,7 +662,7 @@ export default function Reader() {
           {textView ? (
             <div ref={textRef} className="original" lang={korean ? 'ko' : 'en'} style={rows}>
               {lead > 0 && <p className="muted" lang="ko" style={order(1)}>스캔한 쪽이라 그림에서 읽은 글자입니다. 틀린 글자가 있을 수 있으니 중요한 곳은 &lsquo;원본 쪽 보기&rsquo;로 확인하세요.</p>}
-              {paras.length ? paras.map((p, i) => <p key={i} style={order(2 * i + 2)}>{(srcPieces?.[i] ?? [p]).map((x, k) => formula(x, k, (t) => <Highlight text={t} q={query} marks={marks} />))}</p>) : (
+              {paras.length ? paras.map((p, i) => <p key={i} className={twin(i) ? 'twin' : undefined} style={order(2 * i + 2)}>{(srcPieces?.[i] ?? [p]).map((x, k) => formula(x, k, (t) => <Highlight text={t} q={query} marks={marks} />))}</p>) : (
                 <p className="muted" lang="ko">{hwp ? '이 쪽에는 글자가 없습니다(그림·도형만 있을 수 있음).' : ocr && !cur.ocr ? '스캔한 쪽입니다. 글자를 읽는 중이니 잠시 기다려 주세요…' : <>이 쪽에서 글자를 찾지 못했습니다(그림만 있는 쪽일 수 있음). &lsquo;원본 쪽 보기&rsquo;로 확인하세요.</>}</p>
               )}
             </div>
@@ -641,7 +674,12 @@ export default function Reader() {
                   <div key={i} className="hidden-box" title={`숨은 글자: ${h.text}`}
                     style={{ left: h.rect[0] * scale, top: h.rect[1] * scale, width: Math.max(8, (h.rect[2] - h.rect[0]) * scale), height: Math.max(8, (h.rect[3] - h.rect[1]) * scale) }} />
                 ))}
+                {scale > 0 && fm?.formulas.map((f, i) => (
+                  <div key={`f${i}`} ref={i === spot ? spotRef : undefined} className={`formula-box${i === spot ? ' on' : ''}`} title="수식으로 읽은 곳"
+                    style={{ left: f.rect[0] * scale, top: f.rect[1] * scale, width: (f.rect[2] - f.rect[0]) * scale, height: (f.rect[3] - f.rect[1]) * scale }} />
+                ))}
               </div>
+              {fm && <p className="muted">파란 점선 상자가 수식으로 읽은 곳입니다. &lsquo;글자로 보기&rsquo;와 해석에서는 이 부분을 이 쪽 그림 그대로 보여 줍니다.</p>}
             </div>
           )}
 
@@ -650,6 +688,7 @@ export default function Reader() {
               <div className="col-head ko">
                 <strong>해석</strong>
                 {tr && <button className="slim" onClick={translate} disabled={!!busy}>다시 해석</button>}
+                {lost > 0 && <p className="note" role="status">수식 {lost}개는 해석문에 원본 그림으로 넣지 못해 AI가 쓴 글자로 보입니다. &lsquo;다시 해석&rsquo;을 누르면 원본 그림으로 맞춥니다.</p>}
               </div>
               {tr ? (
                 <div className="translation" lang="ko" style={rows}>
@@ -824,7 +863,7 @@ export default function Reader() {
                 <ul>{cur.hidden.map((h, i) => <li key={i}>&ldquo;{h.text}&rdquo; <span className="muted">— {h.reason}</span></li>)}</ul>
               </div>
             )}
-            <p className="muted">장 넘기기: 빈 곳을 좌우로 끌기(휴대폰은 화면을 옆으로 밀기) 또는 키보드 ←→.{textView && paras.length > 0 && ' 원서의 단어나 문장을 드래그해서 고르면 해석·인용 복사·형광펜·단어장 버튼이 나옵니다.'}</p>
+            <p className="muted">장 넘기기: 빈 곳을 좌우로 끌기(휴대폰은 화면을 옆으로 밀기) 또는 키보드 ←→.{textView && paras.length > 0 && ' 원서의 단어나 문장을 드래그해서 고르면 해석·인용 복사·형광펜·단어장 버튼이 나옵니다.'}{fm && ' 수식은 원본 쪽에서 잘라 온 그림(‘원본’ 표시)이고, 해석문에도 AI가 쓴 글자 대신 같은 그림을 넣습니다. 그림을 누르면 원본 쪽에서 위치를 보여 줍니다.'}</p>
           </div>
         </div>
       </main>

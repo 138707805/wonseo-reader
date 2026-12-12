@@ -1,6 +1,7 @@
 // Browser-only PDF handling (pdf.js). Imported dynamically so the server never loads it.
 import * as pdfjs from 'pdfjs-dist';
-import type { TextItem } from 'pdfjs-dist/types/src/display/api';
+import type { PDFPageProxy, TextItem } from 'pdfjs-dist/types/src/display/api';
+import type { PageViewport } from 'pdfjs-dist/types/src/display/page_viewport';
 import type { Hidden, Page } from './db';
 import { columnOrder, edgeKey, edgeRepeats, formulaBlocks, groupLines, hiddenReason, inkContrast, pageNumberIn, stripZeroWidth, toParagraphs, type Bit, type Formula, type Line } from './text';
 
@@ -77,34 +78,18 @@ export async function scanFormulas(pdf: Pdf, n: number, hidden: string[]): Promi
   return { scale: Math.min(2.5, Math.max(1, 17 / body)), formulas };
 }
 
-const pageImages = new WeakMap<Pdf, Map<string, Promise<HTMLCanvasElement>>>(); // the last pages drawn for formulas
-
-/** Draw a box of page n (scale-1 units, top-left origin) into the canvas, shown at `scale` CSS px per unit. */
+/**
+ * Draw a formula's box of page n (scale-1 units, top-left origin) into the canvas at `scale` CSS px per unit. Only the box
+ * is drawn (the viewport is shifted onto it), so a phone holds a few hundred kilobytes, not a whole page at 5x.
+ */
 export async function drawFormula(pdf: Pdf, n: number, rect: number[], scale: number, canvas: HTMLCanvasElement) {
-  const s = scale * devicePixelRatio, key = `${n}@${s.toFixed(2)}`;
-  const cache = pageImages.get(pdf) ?? new Map<string, Promise<HTMLCanvasElement>>();
-  pageImages.set(pdf, cache);
-  let img = cache.get(key);
-  if (!img) {
-    img = pdf.getPage(n).then(async (page) => {
-      const vp = page.getViewport({ scale: s }), c = document.createElement('canvas');
-      c.width = Math.ceil(vp.width);
-      c.height = Math.ceil(vp.height);
-      await page.render({ canvas: c, viewport: vp }).promise;
-      return c;
-    });
-    cache.set(key, img);
-    if (cache.size > 2) cache.delete(cache.keys().next().value!);
-  }
-  const src = await img;
-  const [x0, y0, x1, y1] = rect.map((v) => v * s);
-  canvas.width = Math.max(1, Math.round(x1 - x0));
-  canvas.height = Math.max(1, Math.round(y1 - y0));
-  canvas.style.width = `${(rect[2] - rect[0]) * scale}px`;
-  const ctx = canvas.getContext('2d')!;
-  ctx.fillStyle = '#fff';
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
-  ctx.drawImage(src, x0, y0, x1 - x0, y1 - y0, 0, 0, canvas.width, canvas.height);
+  const [x0, y0, x1, y1] = rect, w = x1 - x0, h = y1 - y0;
+  const s = Math.min(scale * devicePixelRatio, Math.sqrt(4e6 / (w * h))); // at most ~4M pixels even for a huge block
+  const page = await pdf.getPage(n);
+  canvas.width = Math.max(1, Math.round(w * s));
+  canvas.height = Math.max(1, Math.round(h * s));
+  canvas.style.width = `${w * scale}px`;
+  await paint(page, canvas, page.getViewport({ scale: s, offsetX: -x0 * s, offsetY: -y0 * s }));
 }
 
 const edgeNumbers = (lines: { text: string; edge: boolean }[]) => lines.filter((l) => l.edge).map((l) => pageNumberIn(l.text)).filter((n) => n !== null);
@@ -130,22 +115,28 @@ export async function scanNumbers(pdf: Pdf): Promise<number[][]> {
 
 const running = new WeakMap<HTMLCanvasElement, { cancel(): void }>();
 
+/** Render into a canvas, cancelling a render still running there (pdf.js allows one per canvas); false if superseded. */
+async function paint(page: PDFPageProxy, canvas: HTMLCanvasElement, viewport: PageViewport): Promise<boolean> {
+  running.get(canvas)?.cancel();
+  const task = page.render({ canvas, viewport });
+  running.set(canvas, task);
+  try {
+    await task.promise;
+    return true;
+  } catch (e) {
+    if ((e as Error).name === 'RenderingCancelledException') return false;
+    throw e;
+  }
+}
+
 /** Draw page n into the canvas at a CSS width; returns CSS px per PDF unit, or null if superseded. */
 export async function renderPage(pdf: Pdf, n: number, canvas: HTMLCanvasElement, width: number) {
   const page = await pdf.getPage(n);
-  running.get(canvas)?.cancel(); // one render per canvas at a time
+  running.get(canvas)?.cancel(); // before resizing, which clears the canvas
   const scale = width / page.getViewport({ scale: 1 }).width;
   const vp = page.getViewport({ scale: scale * devicePixelRatio });
   canvas.width = Math.ceil(vp.width);
   canvas.height = Math.ceil(vp.height);
   canvas.style.width = `${width}px`;
-  const task = page.render({ canvas, viewport: vp });
-  running.set(canvas, task);
-  try {
-    await task.promise;
-    return scale;
-  } catch (e) {
-    if ((e as Error).name === 'RenderingCancelledException') return null;
-    throw e;
-  }
+  return (await paint(page, canvas, vp)) ? scale : null;
 }

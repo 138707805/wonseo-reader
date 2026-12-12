@@ -67,7 +67,7 @@ export function formulaBlocks(lines: Line[]): Formula[] {
   let prev: Line | null = null;
   ls.forEach((l, i) => {
     if (!on[i]) { prev = null; return; }
-    const pad = l.h * 0.3, box = [l.x ?? 0, (l.lo ?? l.y) - pad, l.x1 ?? 0, (l.hi ?? l.y + l.h) + pad];
+    const pad = l.h * 0.3, box = [(l.x ?? 0) - pad, (l.lo ?? l.y) - pad, (l.x1 ?? 0) + pad, (l.hi ?? l.y + l.h) + pad]; // italic letters reach past their box
     const last = out[out.length - 1];
     if (prev && near(prev, l)) {
       last.lines.push(l.text);
@@ -78,42 +78,50 @@ export function formulaBlocks(lines: Line[]): Formula[] {
   return out.filter((f) => f.lines.some(isMathLine));
 }
 
+type Span = { s: number; e: number; f: number };
+
 /**
- * Paragraphs split around formulas: a string is text, a number is the formula to show there. A formula's lines are found
- * ignoring spaces; the first one found shows the formula, later ones (the rest of it) are dropped. Each formula is shown once.
- * A formula counts in a paragraph only where one of its formula lines is, or where the paragraph is nothing but its lines:
- * an equation number alone ("(3)") also turns up in prose that cites it. Unmatched lines (e.g. a translation that rewrote
- * the formula) stay as text. shortcut: a one-line formula whose exact text also sits in an earlier sentence shows there;
- * compare where each match is if users report it.
+ * Where formulas sit in a paragraph: each formula line is found ignoring spaces, as offsets into p. A formula counts only
+ * where one of its formula lines is, or where the paragraph is nothing but its lines: an equation number alone ("(3)") also
+ * turns up in prose that cites it. shortcut: a one-line formula whose exact text also sits in an earlier sentence is found
+ * there too; compare where each match is if users report it.
+ */
+function formulaSpans(p: string, formulas: { lines: string[] }[]): Span[] {
+  const at: number[] = [];
+  let flat = '';
+  for (let i = 0; i < p.length; i++) if (!/\s/.test(p[i])) { at.push(i); flat += p[i]; }
+  const spans: Span[] = [];
+  formulas.forEach((f, k) => {
+    const mine: Span[] = [];
+    let from = 0, math = false, chars = 0;
+    for (const line of f.lines) {
+      const n = line.replace(/\s+/g, '');
+      if (n.length < 3) continue; // a lone "2" would match anywhere
+      const i = flat.indexOf(n, from);
+      if (i < 0) continue;
+      const s = at[i], e = at[i + n.length - 1] + 1;
+      if ([...spans, ...mine].some((x) => s < x.e && x.s < e)) continue;
+      mine.push({ s, e, f: k });
+      from = i + n.length;
+      math ||= isMathLine(line);
+      chars += n.length;
+    }
+    if (math || chars === flat.length) spans.push(...mine);
+  });
+  return spans.sort((a, b) => a.s - b.s);
+}
+
+/**
+ * Paragraphs split around formulas: a string is text, a number is the formula to show there. The first place a formula is
+ * found shows it; later ones (the rest of it, cut into the next paragraph) are dropped. Each formula is shown once.
+ * Unmatched lines (e.g. a translation that rewrote the formula) stay as text.
  */
 export function withFormulas(paras: string[], formulas: { lines: string[] }[]): (string | number)[][] {
   const shown = new Set<number>();
   return paras.map((p) => {
-    const at: number[] = [];
-    let flat = '';
-    for (let i = 0; i < p.length; i++) if (!/\s/.test(p[i])) { at.push(i); flat += p[i]; }
-    const spans: { s: number; e: number; f: number }[] = [];
-    formulas.forEach((f, k) => {
-      const mine: typeof spans = [];
-      let from = 0, math = false, chars = 0;
-      for (const line of f.lines) {
-        const n = line.replace(/\s+/g, '');
-        if (n.length < 3) continue; // a lone "2" would match anywhere
-        const i = flat.indexOf(n, from);
-        if (i < 0) continue;
-        const s = at[i], e = at[i + n.length - 1] + 1;
-        if ([...spans, ...mine].some((x) => s < x.e && x.s < e)) continue;
-        mine.push({ s, e, f: k });
-        from = i + n.length;
-        math ||= isMathLine(line);
-        chars += n.length;
-      }
-      if (math || chars === flat.length) spans.push(...mine);
-    });
-    spans.sort((a, b) => a.s - b.s);
     const out: (string | number)[] = [];
     let pos = 0;
-    for (const { s, e, f } of spans) {
+    for (const { s, e, f } of formulaSpans(p, formulas)) {
       if (s > pos && p.slice(pos, s).trim()) out.push(p.slice(pos, s));
       if (!shown.has(f)) { out.push(f); shown.add(f); }
       pos = e;
@@ -121,6 +129,26 @@ export function withFormulas(paras: string[], formulas: { lines: string[] }[]): 
     if (pos < p.length && (p.slice(pos).trim() || !out.length)) out.push(p.slice(pos));
     return out;
   });
+}
+
+/**
+ * A page's text for the AI with each formula replaced by a marker ⟦F1⟧ (the AI cannot garble a formula it never gets), and
+ * restore() to put each formula's own text back into the translation, where withFormulas then shows the same picture as in
+ * the original. Lines of one formula make one marker; a paragraph holding only the rest of a formula keeps a marker so the
+ * paragraphs still pair up.
+ */
+export function protectFormulas(text: string, formulas: { lines: string[] }[]) {
+  const sent = text.split('\n\n').map((p) => {
+    let out = '', pos = 0, last = -1;
+    for (const { s, e, f } of formulaSpans(p, formulas)) {
+      const gap = p.slice(pos, s);
+      out += f === last && !gap.trim() ? '' : `${gap}⟦F${f + 1}⟧`;
+      pos = e;
+      last = f;
+    }
+    return out + p.slice(pos);
+  }).join('\n\n');
+  return { text: sent, restore: (t: string) => t.replace(/⟦\s*F\s*(\d+)\s*⟧/g, (m, n) => formulas[Number(n) - 1]?.lines.join(' ') ?? m) };
 }
 
 /** A translation without stray <translation> tags (the AI's wrapper; older saved pages may still have one). */
