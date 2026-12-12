@@ -46,7 +46,7 @@ const MATH_WORD = /^(sin|cos|tan|cot|sec|csc|sinh|cosh|tanh|log|exp|lim|max|min|
 export function isMathLine(text: string): boolean {
   const t = text.replace(/\s+/g, '');
   if (t.length < 4 || !MATH_SIGN.test(t)) return false;
-  const words = (text.match(/[A-Za-z]{3,}/g) ?? []).filter((w) => !MATH_WORD.test(w));
+  const words = (text.match(/[A-Za-z]{3,}|[가-힣]{2,}/g) ?? []).filter((w) => !MATH_WORD.test(w)); // Korean words count too ("수요 증가 → 가격 상승" is prose)
   return words.length <= 1 && words.join('').length < t.length * 0.25;
 }
 
@@ -81,7 +81,10 @@ export function formulaBlocks(lines: Line[]): Formula[] {
 /**
  * Paragraphs split around formulas: a string is text, a number is the formula to show there. A formula's lines are found
  * ignoring spaces; the first one found shows the formula, later ones (the rest of it) are dropped. Each formula is shown once.
- * Unmatched lines (e.g. a translation that rewrote the formula) stay as text.
+ * A formula counts in a paragraph only where one of its formula lines is, or where the paragraph is nothing but its lines:
+ * an equation number alone ("(3)") also turns up in prose that cites it. Unmatched lines (e.g. a translation that rewrote
+ * the formula) stay as text. shortcut: a one-line formula whose exact text also sits in an earlier sentence shows there;
+ * compare where each match is if users report it.
  */
 export function withFormulas(paras: string[], formulas: { lines: string[] }[]): (string | number)[][] {
   const shown = new Set<number>();
@@ -91,17 +94,21 @@ export function withFormulas(paras: string[], formulas: { lines: string[] }[]): 
     for (let i = 0; i < p.length; i++) if (!/\s/.test(p[i])) { at.push(i); flat += p[i]; }
     const spans: { s: number; e: number; f: number }[] = [];
     formulas.forEach((f, k) => {
-      let from = 0;
+      const mine: typeof spans = [];
+      let from = 0, math = false, chars = 0;
       for (const line of f.lines) {
         const n = line.replace(/\s+/g, '');
         if (n.length < 3) continue; // a lone "2" would match anywhere
         const i = flat.indexOf(n, from);
         if (i < 0) continue;
         const s = at[i], e = at[i + n.length - 1] + 1;
-        if (spans.some((x) => s < x.e && x.s < e)) continue;
-        spans.push({ s, e, f: k });
+        if ([...spans, ...mine].some((x) => s < x.e && x.s < e)) continue;
+        mine.push({ s, e, f: k });
         from = i + n.length;
+        math ||= isMathLine(line);
+        chars += n.length;
       }
+      if (math || chars === flat.length) spans.push(...mine);
     });
     spans.sort((a, b) => a.s - b.s);
     const out: (string | number)[] = [];

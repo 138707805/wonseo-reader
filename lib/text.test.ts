@@ -237,7 +237,8 @@ test('groupLines keeps a superscript on its line and drops hidden items but keep
 
 test('isMathLine: display formulas, not prose that mentions one', () => {
   for (const t of ['H# − E# = K# + C', 'E = mc2', 'lim x→0 sin x / x = 1', 'α + β = γ', 'f(x) = ∑ a n x n']) assert.ok(isMathLine(t), t);
-  for (const t of ['The energy E = mc2 of a body at rest is', 'N = 120 analysts were surveyed', '1) A. Einstein, Ann. d. Phys. 17. p. 891. 1905.', 'and x > 0.', 'C++', '12']) assert.ok(!isMathLine(t), t);
+  for (const t of ['The energy E = mc2 of a body at rest is', 'N = 120 analysts were surveyed', '1) A. Einstein, Ann. d. Phys. 17. p. 891. 1905.', 'and x > 0.', 'C++', '12',
+    '기회비용 = 포기한 대안 중 가장 큰 가치', '수요 증가 → 가격 상승 → 공급 증가']) assert.ok(!isMathLine(t), t);
 });
 
 test('formulaBlocks joins formula lines and their equation number into one box', () => {
@@ -256,6 +257,10 @@ test('withFormulas puts each formula once where its text was, in the original an
   assert.deepEqual(withFormulas(['H#−E# = K#+C', 'H$ − E$ = K$ + C 이므로 다음을 얻는다.'], f), [[0], ['이므로 다음을 얻는다.'].map((t) => ' ' + t)],
     'spaces may differ; a formula cut across paragraphs shows once and its rest is dropped');
   assert.deepEqual(withFormulas(['H₀ − E₀ = K₀ + C 이다.'], f), [['H₀ − E₀ = K₀ + C 이다.']], 'a rewritten formula stays as text');
+  const g = [{ lines: ['E = mc2', '(3)'] }];
+  assert.deepEqual(withFormulas(['As (3) below shows, mass is energy.', 'E = mc2 (3)', 'From (3) we see that.'], g),
+    [['As (3) below shows, mass is energy.'], [0], ['From (3) we see that.']], 'prose citing the equation number keeps it; the formula stays in its own paragraph');
+  assert.deepEqual(withFormulas(['E = mc2', '(3)'], g), [[0], []], 'an equation number split off into a paragraph of its own is dropped');
 });
 
 test('untag drops a stray translation tag', () => {
