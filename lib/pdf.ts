@@ -2,7 +2,7 @@
 import * as pdfjs from 'pdfjs-dist';
 import type { TextItem } from 'pdfjs-dist/types/src/display/api';
 import type { Hidden, Page } from './db';
-import { columnOrder, edgeKey, edgeRepeats, hiddenReason, inkContrast, pageNumberIn, stripZeroWidth, toParagraphs, type Line } from './text';
+import { columnOrder, edgeKey, edgeRepeats, formulaBlocks, groupLines, hiddenReason, inkContrast, pageNumberIn, stripZeroWidth, toParagraphs, type Bit, type Formula, type Line } from './text';
 
 pdfjs.GlobalWorkerOptions.workerSrc = new URL('pdfjs-dist/build/pdf.worker.min.mjs', import.meta.url).toString();
 
@@ -28,33 +28,21 @@ export async function readPages(pdf: Pdf, onProgress: (done: number) => void): P
 
     const items = (await page.getTextContent()).items.filter((i): i is TextItem => 'str' in i);
     const [, bottom, , top] = page.view;
-    const lines: Line[] = [];
     const hidden: Hidden[] = [];
-    let cur: Line | null = null;
-    for (const it of items) {
-      const [, , c, d, x, y] = it.transform;
-      const fontH = Math.hypot(c, d);
+    const lines = groupLines(items.map((it) => {
+      const bit = toBit(it);
       if (it.str.trim()) {
-        const r = [...vp.convertToViewportPoint(x, y), ...vp.convertToViewportPoint(x + it.width, y + fontH)];
+        const r = [...vp.convertToViewportPoint(bit.x, bit.y), ...vp.convertToViewportPoint(bit.x + bit.w, bit.y + bit.h)];
         const rect = [Math.min(r[0], r[2]), Math.min(r[1], r[3]), Math.max(r[0], r[2]), Math.max(r[1], r[3])];
         // shortcut: text hidden under an image still has ink there, so it is missed; add an image-layer check if users report it.
-        const reason = hiddenReason(rect, canvas.width, canvas.height, fontH * SCAN_SCALE, inkContrast(px, canvas.width, canvas.height, rect), it.str);
+        const reason = hiddenReason(rect, canvas.width, canvas.height, bit.h * SCAN_SCALE, inkContrast(px, canvas.width, canvas.height, rect), it.str);
         if (reason) {
           hidden.push({ text: stripZeroWidth(it.str), reason, rect: rect.map((v) => v / SCAN_SCALE) });
-          if (it.hasEOL && cur) { lines.push(cur); cur = null; }
-          continue;
+          return { ...bit, skip: true };
         }
       }
-      const str = stripZeroWidth(it.str);
-      // Same row but far to the right: a column gutter (or a page number set far right); columnOrder decides which.
-      const gutter: boolean = !!cur && !!str.trim() && Math.abs(cur.y - y) <= fontH * 0.5 && x - cur.x1! > fontH * 2.5;
-      if (cur && ((Math.abs(cur.y - y) > fontH * 0.5 && str.trim()) || gutter)) { lines.push(cur); cur = null; }
-      if (!cur) cur = { text: '', y, h: fontH, x, x1: x, ...(gutter ? { split: true } : {}) };
-      cur.text += str;
-      if (str.trim()) { cur.x1 = Math.max(cur.x1!, x + it.width); cur.h = Math.max(cur.h, fontH); } // a leading superscript must not set the size
-      if (it.hasEOL) { lines.push(cur); cur = null; }
-    }
-    if (cur) lines.push(cur);
+      return bit;
+    }));
     const margin = (top - bottom) * 0.08;
     raw.push({ lines: columnOrder(lines).map((l) => ({ ...l, edge: l.y > top - margin || l.y < bottom + margin })), hidden });
     page.cleanup();
@@ -63,6 +51,60 @@ export async function readPages(pdf: Pdf, onProgress: (done: number) => void): P
   // Drop running headers/footers and page numbers so they do not interrupt the text sent for translation.
   const repeats = edgeRepeats(raw.map((r) => r.lines));
   return raw.map((r) => ({ text: toParagraphs(r.lines.filter((l) => !(l.edge && repeats.has(edgeKey(l.text))))), hidden: r.hidden, nums: edgeNumbers(r.lines) }));
+}
+
+function toBit(it: TextItem): Bit {
+  const [, , c, d, x, y] = it.transform;
+  return { str: it.str, x, y, w: it.width, h: Math.hypot(c, d), eol: it.hasEOL };
+}
+
+/**
+ * The page's display formulas, read again from its text layer (fast: nothing is drawn), with their boxes at scale 1
+ * (top-left origin) and the CSS px per PDF unit that shows them at the reader's text size. hidden: texts readPages left out.
+ */
+export async function scanFormulas(pdf: Pdf, n: number, hidden: string[]): Promise<{ scale: number; formulas: Formula[] }> {
+  const page = await pdf.getPage(n);
+  const vp = page.getViewport({ scale: 1 });
+  const items = (await page.getTextContent()).items.filter((i): i is TextItem => 'str' in i);
+  const lines = columnOrder(groupLines(items.map((it) => ({ ...toBit(it), skip: !!it.str.trim() && hidden.includes(stripZeroWidth(it.str)) }))));
+  const hs = lines.filter((l) => l.text.trim()).map((l) => l.h).sort((a, b) => a - b);
+  const body = hs[Math.floor(hs.length / 2)] || 10;
+  const formulas = formulaBlocks(lines).map((f) => {
+    const r = [...vp.convertToViewportPoint(f.rect[0], f.rect[1]), ...vp.convertToViewportPoint(f.rect[2], f.rect[3])];
+    return { ...f, rect: [Math.max(0, Math.min(r[0], r[2])), Math.max(0, Math.min(r[1], r[3])), Math.min(vp.width, Math.max(r[0], r[2])), Math.min(vp.height, Math.max(r[1], r[3]))] };
+  });
+  page.cleanup();
+  return { scale: Math.min(2.5, Math.max(1, 17 / body)), formulas };
+}
+
+const pageImages = new WeakMap<Pdf, Map<string, Promise<HTMLCanvasElement>>>(); // the last pages drawn for formulas
+
+/** Draw a box of page n (scale-1 units, top-left origin) into the canvas, shown at `scale` CSS px per unit. */
+export async function drawFormula(pdf: Pdf, n: number, rect: number[], scale: number, canvas: HTMLCanvasElement) {
+  const s = scale * devicePixelRatio, key = `${n}@${s.toFixed(2)}`;
+  const cache = pageImages.get(pdf) ?? new Map<string, Promise<HTMLCanvasElement>>();
+  pageImages.set(pdf, cache);
+  let img = cache.get(key);
+  if (!img) {
+    img = pdf.getPage(n).then(async (page) => {
+      const vp = page.getViewport({ scale: s }), c = document.createElement('canvas');
+      c.width = Math.ceil(vp.width);
+      c.height = Math.ceil(vp.height);
+      await page.render({ canvas: c, viewport: vp }).promise;
+      return c;
+    });
+    cache.set(key, img);
+    if (cache.size > 2) cache.delete(cache.keys().next().value!);
+  }
+  const src = await img;
+  const [x0, y0, x1, y1] = rect.map((v) => v * s);
+  canvas.width = Math.max(1, Math.round(x1 - x0));
+  canvas.height = Math.max(1, Math.round(y1 - y0));
+  canvas.style.width = `${(rect[2] - rect[0]) * scale}px`;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(src, x0, y0, x1 - x0, y1 - y0, 0, 0, canvas.width, canvas.height);
 }
 
 const edgeNumbers = (lines: { text: string; edge: boolean }[]) => lines.filter((l) => l.edge).map((l) => pageNumberIn(l.text)).filter((n) => n !== null);

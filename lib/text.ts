@@ -1,7 +1,7 @@
 // Pure text helpers (no DOM) so they run under `node --test`.
 
 /** One text line of a PDF page. y grows upward; x/x1 are where it starts and ends (PDF units). */
-export type Line = { text: string; y: number; h: number; x?: number; x1?: number; split?: boolean }; // split: started at a column gutter
+export type Line = { text: string; y: number; h: number; x?: number; x1?: number; split?: boolean; lo?: number; hi?: number }; // split: started at a column gutter; lo/hi: lowest baseline, highest top
 
 // Soft hyphens (U+00AD) are kept until paragraphs are built: at a line end they mark a hyphenated word.
 const ZERO_WIDTH = /[​-‍⁠﻿]/g;
@@ -13,6 +13,111 @@ export function hasZeroWidth(s: string): boolean {
 export function stripZeroWidth(s: string): string {
   return s.replace(ZERO_WIDTH, '');
 }
+
+/** A text-layer item: baseline at (x, y), w wide, h high (PDF units); eol: a line break follows; skip: hidden text (only its line break counts). */
+export type Bit = { str: string; x: number; y: number; w: number; h: number; eol: boolean; skip?: boolean };
+
+/** Text items in drawing order → lines. Shared by the import and the formula scan so both see the same line text. */
+export function groupLines(items: Bit[]): Line[] {
+  const lines: Line[] = [];
+  let cur: Line | null = null;
+  for (const it of items) {
+    if (it.skip) { if (it.eol && cur) { lines.push(cur); cur = null; } continue; }
+    const str = stripZeroWidth(it.str), { x, y, h } = it;
+    // Same row but far to the right: a column gutter (or a page number set far right); columnOrder decides which.
+    const gutter: boolean = !!cur && !!str.trim() && Math.abs(cur.y - y) <= h * 0.5 && x - cur.x1! > h * 2.5;
+    if (cur && ((Math.abs(cur.y - y) > Math.max(h, cur.h) * 0.5 && str.trim()) || gutter)) { lines.push(cur); cur = null; } // a small raised or lowered item (super/subscript) stays
+    if (!cur) cur = { text: '', y, h, x, x1: x, lo: y, hi: y + h, ...(gutter ? { split: true } : {}) };
+    cur.text += str;
+    if (str.trim()) { // a leading superscript must not set the size
+      cur.x1 = Math.max(cur.x1!, x + it.w); cur.h = Math.max(cur.h, h);
+      cur.lo = Math.min(cur.lo!, y); cur.hi = Math.max(cur.hi!, y + h);
+    }
+    if (it.eol) { lines.push(cur); cur = null; }
+  }
+  if (cur) lines.push(cur);
+  return lines;
+}
+
+const MATH_SIGN = /[=<>≤≥≈≠≡∝∼→←↔⇒⇔∑∏∫∮√∂∇∞±∓×÷⋅∈∉⊂⊆∪∩∀∃+−α-ωΑ-Ω]/;
+const MATH_WORD = /^(sin|cos|tan|cot|sec|csc|sinh|cosh|tanh|log|exp|lim|max|min|sup|inf|det|mod|arg|dim|ker|const)$/i;
+
+/** A display formula line: has a math sign and hardly any words (a prose line with a formula in it stays text). */
+export function isMathLine(text: string): boolean {
+  const t = text.replace(/\s+/g, '');
+  if (t.length < 4 || !MATH_SIGN.test(t)) return false;
+  const words = (text.match(/[A-Za-z]{3,}/g) ?? []).filter((w) => !MATH_WORD.test(w));
+  return words.length <= 1 && words.join('').length < t.length * 0.25;
+}
+
+export type Formula = { lines: string[]; rect: number[] }; // rect: [x0, y0, x1, y1] in PDF units (y up)
+
+/**
+ * Display formulas of a page: runs of formula lines, with an equation number or a stray super/subscript line next to them,
+ * and the box to show from the page image. The PDF text of a formula is often wrong (fractions flattened, symbols from
+ * fonts without a character map, e.g. a subscript 0 read as '#'), so the reader shows that box instead.
+ */
+export function formulaBlocks(lines: Line[]): Formula[] {
+  const ls = lines.filter((l) => l.text.trim());
+  const near = (a: Line, b: Line) => Math.abs(a.y - b.y) <= 3 * Math.max(a.h, b.h);
+  const math = ls.map((l) => isMathLine(l.text));
+  const tag = (i: number) => !math[i] && !/[A-Za-z]/.test(ls[i].text) && ls[i].text.trim().length <= 8; // "(3)", "2", "n=1"
+  const on = ls.map((l, i) => math[i] || (tag(i) && ((math[i - 1] && near(ls[i - 1], l)) || (math[i + 1] && near(ls[i + 1], l)))));
+  const out: Formula[] = [];
+  let prev: Line | null = null;
+  ls.forEach((l, i) => {
+    if (!on[i]) { prev = null; return; }
+    const pad = l.h * 0.3, box = [l.x ?? 0, (l.lo ?? l.y) - pad, l.x1 ?? 0, (l.hi ?? l.y + l.h) + pad];
+    const last = out[out.length - 1];
+    if (prev && near(prev, l)) {
+      last.lines.push(l.text);
+      last.rect = [Math.min(last.rect[0], box[0]), Math.min(last.rect[1], box[1]), Math.max(last.rect[2], box[2]), Math.max(last.rect[3], box[3])];
+    } else out.push({ lines: [l.text], rect: box });
+    prev = l;
+  });
+  return out.filter((f) => f.lines.some(isMathLine));
+}
+
+/**
+ * Paragraphs split around formulas: a string is text, a number is the formula to show there. A formula's lines are found
+ * ignoring spaces; the first one found shows the formula, later ones (the rest of it) are dropped. Each formula is shown once.
+ * Unmatched lines (e.g. a translation that rewrote the formula) stay as text.
+ */
+export function withFormulas(paras: string[], formulas: { lines: string[] }[]): (string | number)[][] {
+  const shown = new Set<number>();
+  return paras.map((p) => {
+    const at: number[] = [];
+    let flat = '';
+    for (let i = 0; i < p.length; i++) if (!/\s/.test(p[i])) { at.push(i); flat += p[i]; }
+    const spans: { s: number; e: number; f: number }[] = [];
+    formulas.forEach((f, k) => {
+      let from = 0;
+      for (const line of f.lines) {
+        const n = line.replace(/\s+/g, '');
+        if (n.length < 3) continue; // a lone "2" would match anywhere
+        const i = flat.indexOf(n, from);
+        if (i < 0) continue;
+        const s = at[i], e = at[i + n.length - 1] + 1;
+        if (spans.some((x) => s < x.e && x.s < e)) continue;
+        spans.push({ s, e, f: k });
+        from = i + n.length;
+      }
+    });
+    spans.sort((a, b) => a.s - b.s);
+    const out: (string | number)[] = [];
+    let pos = 0;
+    for (const { s, e, f } of spans) {
+      if (s > pos && p.slice(pos, s).trim()) out.push(p.slice(pos, s));
+      if (!shown.has(f)) { out.push(f); shown.add(f); }
+      pos = e;
+    }
+    if (pos < p.length && (p.slice(pos).trim() || !out.length)) out.push(p.slice(pos));
+    return out;
+  });
+}
+
+/** A translation without stray <translation> tags (the AI's wrapper; older saved pages may still have one). */
+export const untag = (t: string) => t.replace(/<\/?translation>/g, '').trim();
 
 /** Lines in reading order → paragraphs joined by blank lines. */
 export function toParagraphs(lines: Line[]): string {

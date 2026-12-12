@@ -66,6 +66,12 @@ writeFileSync(bookD, makePdf([
     '[3] Lee, K., Park, S. 2021. Dissent as information. Management Science 67, 2201-2219.', '[4] Brown, C. 2018. Team learning. Oxford University Press.']),
 ]));
 
+// A paper with a display formula: two centred equation lines between prose lines.
+const bookE = join(dir, 'Formula Paper.pdf');
+writeFileSync(bookE, makePdf([[lines(720, ['The difference of the two energies has a simple meaning, so we can put:']),
+  'BT /F1 12 Tf 230 690 Td (H0 - E0 = K0 + C) Tj ET', 'BT /F1 12 Tf 230 672 Td (H1 - E1 = K1 + C) Tj ET',
+  lines(640, ['because C does not change during the emission of light.'])].join('\n')]));
+
 const port = 3999;
 const server = spawn(process.execPath, ['node_modules/next/dist/bin/next', 'start', '-p', String(port)], { stdio: 'inherit', env: process.env });
 const base = `http://localhost:${port}`;
@@ -114,7 +120,8 @@ try {
     sent.push(body);
     if (body.task === 'admin') return route.fulfill(adminReply(route.request().headers().authorization, body));
     const replies = {
-      translate: '세포는 생명의 기본 단위입니다.\n\n미토콘드리아는 에너지를 만듭니다.',
+      translate: body.text?.includes('K0 + C') ? body.text.split('\n\n').map((p) => (p.includes('K0 + C') ? p : `번역: ${p}`)).join('\n\n') // formulas copied as they are
+        : '세포는 생명의 기본 단위입니다.\n\n미토콘드리아는 에너지를 만듭니다.',
       summarize: '- 세포는 생명의 기본 단위다 [p.1]\n- 광합성은 빛을 화학 에너지로 바꾼다 [p.2]',
       keywords: 'photosynthesis, light, energy',
       glossary: 'Mitochondria => 미토콘드리아\nPhotosynthesis => 광합성\nnot a glossary line',
@@ -180,10 +187,25 @@ try {
     assert.ok(Math.abs(src.y - ko.y) < 2 && ko.x > src.x + src.width, `paragraph ${i + 1} and its translation side by side`);
   }
 
+  // Turning the page by dragging sideways on blank space; a mouse drag over text still selects it.
+  const pageNo = () => page.getByLabel('파일 장 번호로 이동').inputValue();
+  const mouseDrag = async (x, y, dx) => { await page.mouse.move(x, y); await page.mouse.down(); await page.mouse.move(x + dx / 2, y, { steps: 4 }); await page.mouse.move(x + dx, y, { steps: 4 }); await page.mouse.up(); };
+  const p0 = await page.locator('.original p').first().boundingBox();
+  await mouseDrag(p0.x + 5, p0.y + 10, 200);
+  assert.equal(await pageNo(), '1', 'dragging over text selects it instead');
+  assert.ok((await page.evaluate(() => getSelection().toString())).length > 5);
+  const rd = await page.locator('.reader').boundingBox();
+  await mouseDrag(rd.x + rd.width / 2, p0.y + 10, -200); // the gap between the columns
+  await page.locator('.original').getByText('Photosynthesis turns light').waitFor();
+  assert.equal(await pageNo(), '2');
+  await mouseDrag(rd.x + rd.width / 2, p0.y + 10, 200);
+  await page.locator('.original').getByText('Cells are the basic unit of life.').waitFor();
+  await page.getByRole('tab', { name: '해석' }).click(); // dismisses the selection bar
+
   // Range translation skips cached pages; collected view and download.
   await page.getByLabel('해석 시작 장').fill('1');
   await page.getByLabel('해석 끝 장').fill('2');
-  await page.getByText(/^이 범위 예상\(2장, 이미 해석한 장 포함\): 약 [\d,]+ 토큰/).waitFor();
+  await page.getByText(/^예상 2장 · 약 [\d,]+ 토큰 · Claude 약 /).waitFor();
   await page.getByRole('button', { name: '범위 해석' }).click();
   await page.getByRole('status').filter({ hasText: '범위 해석을 마쳤습니다: 새로 해석한 장 1장' }).waitFor();
   assert.equal(sent.length - before, 1, 'only the untranslated page is sent');
@@ -472,6 +494,24 @@ try {
   const rangeSent = sent.slice(rangeFrom).filter((b) => b.task === 'translate');
   assert.equal(rangeSent.length, 1);
   assert.match(rangeSent[0].text, /^Left column/);
+  await page.getByRole('link', { name: '← 서재' }).click();
+
+  // Display formulas: shown from the page image in the original and, where the translation kept the formula, there too.
+  await page.locator('input[type=file][accept*=pdf]').setInputFiles(bookE);
+  await page.getByRole('link', { name: 'Formula Paper' }).click();
+  const srcF = page.locator('.original canvas.formula');
+  await srcF.waitFor();
+  assert.equal(await srcF.count(), 1, 'the two equation lines make one picture');
+  assert.match(await srcF.getAttribute('aria-label'), /H0 - E0 = K0 \+ C H1 - E1 = K1 \+ C/);
+  const fText = await page.locator('.original').innerText();
+  assert.ok(fText.includes('so we can put:') && fText.includes('because C does not change') && !fText.includes('K0 + C'), 'the formula is not repeated as text');
+  await page.waitForFunction(() => { const c = document.querySelector('.original canvas.formula'); const d = c?.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+    return !!d && c.width > 100 && d.some((v, i) => i % 4 === 0 && v < 100); }); // drawn from the page: dark ink
+  await page.getByRole('button', { name: '1장 해석하기' }).click();
+  await page.locator('.translation canvas.formula').waitFor();
+  const fKo = await page.locator('.translation').innerText();
+  assert.ok(fKo.includes('번역: ') && !fKo.includes('K0 + C'));
+  if (shots) await page.screenshot({ path: join(shots, '7b-formula.png') });
   await page.getByRole('link', { name: '← 서재' }).click();
 
   // The same file again opens the copy that has its translations instead of adding an empty duplicate.

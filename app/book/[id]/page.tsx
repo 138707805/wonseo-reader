@@ -1,10 +1,10 @@
 'use client';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode } from 'react';
 import { all, get, put, type Book } from '@/lib/db';
 import { ai, getStatus, type Price } from '@/lib/ai';
-import { bestSentence, chunkPages, detectPageNumbers, fileForPrinted, fmtTokens, fmtUsd, isKorean, needsOcr, printedLabel, questionWords, rankPages, searchPages, splitQuiz, translateEstimate, glossaryFor, glossarySample, pageEdges, pageKind, parseGlossary, PAGE_KIND_LABEL } from '@/lib/text';
+import { bestSentence, chunkPages, detectPageNumbers, fileForPrinted, fmtTokens, fmtUsd, isKorean, needsOcr, printedLabel, questionWords, rankPages, searchPages, splitQuiz, translateEstimate, glossaryFor, glossarySample, pageEdges, pageKind, parseGlossary, PAGE_KIND_LABEL, untag, withFormulas, type Formula } from '@/lib/text';
 import type { Pdf } from '@/lib/pdf';
 import { Rich } from '@/components/Rich';
 import { EngineSelect } from '@/components/EngineSelect';
@@ -28,6 +28,16 @@ function Highlight({ text, q, marks = [] }: { text: string; q: string; marks?: s
   const esc = (x: string) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+');
   const re = new RegExp(`(${parts.sort((a, b) => b.length - a.length).map(esc).join('|')})`, 'gi');
   return <>{text.split(re).map((s, i) => (i % 2 ? <mark key={i} className={s.toLowerCase() === qs.toLowerCase() ? undefined : 'hl'}>{s}</mark> : s))}</>;
+}
+
+/** A display formula cut from the page image: its text from the PDF is often wrong (flattened fractions, unmapped symbols). */
+function FormulaImg({ pdf, page, f, scale }: { pdf: Pdf; page: number; f: Formula; scale: number }) {
+  const ref = useRef<HTMLCanvasElement>(null);
+  useEffect(() => {
+    import('@/lib/pdf').then(({ drawFormula }) => ref.current && drawFormula(pdf, page, f.rect, scale, ref.current)).catch(() => {});
+  }, [pdf, page, f, scale]);
+  const w = (f.rect[2] - f.rect[0]) * scale, h = (f.rect[3] - f.rect[1]) * scale;
+  return <canvas ref={ref} className="formula" width={Math.ceil(w)} height={Math.ceil(h)} style={{ width: w }} role="img" aria-label={`수식(원본 쪽 그림): ${f.lines.join(' ')}`} />;
 }
 
 export default function Reader() {
@@ -84,6 +94,8 @@ export default function Reader() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const imgWrapRef = useRef<HTMLDivElement>(null);
   const textRef = useRef<HTMLDivElement>(null);
+  const swipe = useRef<{ x: number; y: number; sel: string } | null>(null);
+  const [math, setMath] = useState<{ page: number; scale: number; formulas: Formula[] } | null>(null);
   const pageRef = useRef(1);
   pageRef.current = page;
 
@@ -179,11 +191,21 @@ export default function Reader() {
     history.replaceState(null, '', `?p=${page}${query ? `&q=${encodeURIComponent(query)}` : ''}`);
     setTr(null); setErr(''); setSel('');
     get<string>('cache', `${id}:tr:${page}`).then((t) => {
-      if (t) setTr(t);
+      if (t) setTr(untag(t));
       else if (auto && book.pages[page - 1].text && !isKorean(book.pages[page - 1].text)) translate();
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [book, page]);
+
+  // Display formulas of this page, found again in its text layer (a quick read; nothing is stored).
+  useEffect(() => {
+    const pg = book?.pages[page - 1];
+    if (!pdf || !pg || pg.ocr) { setMath(null); return; }
+    let alive = true;
+    import('@/lib/pdf').then(({ scanFormulas }) => scanFormulas(pdf, page, pg.hidden.map((h) => h.text)))
+      .then((r) => { if (alive) setMath({ page, ...r }); }, () => { if (alive) setMath(null); });
+    return () => { alive = false; };
+  }, [pdf, page, book]);
 
   // Draw the page image when shown.
   useEffect(() => {
@@ -290,7 +312,7 @@ export default function Reader() {
   /** One page, with the edges of its neighbours (sentences cut at a page break) and the glossary terms it uses. */
   async function translatePage(p: number, g: string) {
     const ps = book!.pages, text = ps[p - 1].text;
-    return ai('translate', { text, context: pageEdges(ps[p - 2]?.text, ps[p]?.text), glossary: glossaryFor(parseGlossary(g), text) }, onWait);
+    return ai('translate', { text, context: pageEdges(ps[p - 2]?.text, ps[p]?.text), glossary: glossaryFor(parseGlossary(g), text) }, onWait).then(untag);
   }
 
   function translate() {
@@ -343,7 +365,7 @@ export default function Reader() {
     const out: { p: number; t: string }[] = [];
     for (let p = 1; p <= book!.pageCount; p++) {
       const t = await get<string>('cache', `${id}:tr:${p}`);
-      if (t) out.push({ p, t });
+      if (t) out.push({ p, t: untag(t) });
     }
     setCollected(out);
   }
@@ -456,6 +478,31 @@ export default function Reader() {
     else openPage(p);
   }
 
+  /**
+   * Turn the page by dragging sideways (a finger anywhere, a mouse on blank space: a mouse drag over text selects it for
+   * the selection tools, and one from blank space must not start a selection). Left = next page, as in a book. The page follows the drag a little.
+   */
+  function swipeStart(e: PointerEvent<HTMLDivElement>) {
+    const t = e.target as HTMLElement;
+    if (!e.isPrimary || e.button !== 0 || t.closest('input, textarea, select, button, a, summary, .tool')) return;
+    if (e.pointerType === 'mouse' && t.closest('p, li')) return;
+    swipe.current = { x: e.clientX, y: e.clientY, sel: getSelection()?.toString() ?? '' };
+    try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* a pointer that already ended */ }
+  }
+  function swipeMove(e: PointerEvent<HTMLDivElement>) {
+    const s = swipe.current, dx = s ? e.clientX - s.x : 0;
+    if (s && Math.abs(dx) > Math.abs(e.clientY - s.y)) e.currentTarget.style.transform = `translateX(${dx / 3}px)`;
+  }
+  function swipeEnd(e: PointerEvent<HTMLDivElement>) {
+    const s = swipe.current;
+    swipe.current = null;
+    e.currentTarget.style.transform = '';
+    if (!s || e.type === 'pointercancel') return;
+    const dx = e.clientX - s.x, dy = e.clientY - s.y, sel = getSelection()?.toString() ?? '';
+    if (Math.abs(dx) < 60 || Math.abs(dx) < 2 * Math.abs(dy) || (sel && sel !== s.sel)) return; // too short, mostly up-down, or selecting
+    go(page + (dx < 0 ? 1 : -1));
+  }
+
   /** Show a page from a tool. A phone has room for one of them, so it goes back to reading. */
   function openPage(p: number, v?: 'text' | 'image') {
     go(p);
@@ -485,10 +532,16 @@ export default function Reader() {
   const rows = aligned ? { gridRow: `2 / span ${lead + paras.length}` } : undefined;
   const order = (n: number) => ({ '--o': n }) as CSSProperties; // phone: original and translation paragraphs take turns
   const kind = pageKind(cur.text);
+  const span = Math.abs(trRange.to - trRange.from) + 1;
   const range = (() => {
     const a = Math.max(1, Math.min(trRange.from, trRange.to)), b = Math.min(book.pageCount, Math.max(trRange.from, trRange.to), a + MAX_TRANSLATE_PAGES - 1);
     return translateEstimate(book.pages.slice(a - 1, b).map((p) => p.text), price);
   })();
+  // Formulas come from the page image; the same formula text in the translation is replaced by the same picture.
+  const fm = pdf && textView && math?.page === page && math.formulas.length ? math : null;
+  const srcPieces = fm ? withFormulas(paras, fm.formulas) : null, koPieces = fm ? withFormulas(ko, fm.formulas) : null;
+  const formula = (x: string | number, k: number, text: (t: string) => ReactNode) =>
+    typeof x === 'number' ? <FormulaImg key={k} pdf={pdf!} page={page} f={fm!.formulas[x]} scale={fm!.scale} /> : <Fragment key={k}>{text(x)}</Fragment>;
   const tabs: [Tab, string][] = [['tr', '원서·해석'], ['sum', '요약'], ['ask', '질문'], ['quiz', '퀴즈'], ['find', '찾기'], ['notes', `메모 ${notes.length + words.length || ''}`.trim()],
     ['cite', '인용·관련 논문'], ['glossary', `용어집 ${glossary ? parseGlossary(glossary).length : ''}`.trim()], ['hidden', `숨은 글자 ${allHidden.length}`]];
 
@@ -535,49 +588,38 @@ export default function Reader() {
       )}
 
       <main className="read-wrap">
-        <section className="trbar" aria-label="해석 범위">
-          <div className="row">
-            <strong>해석할 범위</strong>
-            <span className="row">
-              <input type="number" min={1} max={book.pageCount} value={trRange.from} onChange={(e) => setTrRange({ ...trRange, from: Number(e.target.value) })} aria-label="해석 시작 장" />
-              장부터
-            </span>
-            <span className="row">
-              <input type="number" min={1} max={book.pageCount} value={trRange.to} onChange={(e) => setTrRange({ ...trRange, to: Number(e.target.value) })} aria-label="해석 끝 장" />
-              장까지
-            </span>
-            <button className="primary" onClick={() => translateRange(trRange.from, trRange.to)} disabled={!!busy}>범위 해석</button>
-            <button onClick={openCollected} disabled={!!busy}>해석 모아 보기·저장</button>
-          </div>
-          <p className="muted">이 범위 예상({range.pages}장, 이미 해석한 장 포함): 약 {fmtTokens(range.tokens)} 토큰 · Claude 약 {fmtUsd(range.claudeUsd)} · Groq 무료</p>
-          <div className="row muted">
-            <label className="row"><input type="checkbox" checked={auto} onChange={(e) => { setAuto(e.target.checked); localStorage.setItem('autoTranslate', e.target.checked ? '1' : '0'); }} /> 장을 넘기면 자동 해석</label>
-            <details>
-              <summary>안내</summary>
-              범위는 파일 장 번호입니다. 한 번에 최대 {MAX_TRANSLATE_PAGES}장, 이미 해석한 장과 판권·목차·찾아보기·참고문헌 장은 건너뜁니다.
-              해석은 이 기기에 저장되어 다시 열 때 바로 보입니다. Claude 한도를 다 쓰면 무료 엔진(Groq)으로 이어서 해석합니다.
-            </details>
-          </div>
+        <section className="trbar" aria-label="해석 범위"
+          title={`범위는 파일 장 번호입니다. 한 번에 최대 ${MAX_TRANSLATE_PAGES}장, 이미 해석한 장과 판권·목차·찾아보기·참고문헌 장은 건너뜁니다. 해석은 이 기기에 저장됩니다. Claude 한도를 다 쓰면 무료 엔진(Groq)으로 이어서 해석합니다.`}>
+          <strong>해석 범위</strong>
+          <span className="row">
+            <input type="number" min={1} max={book.pageCount} value={trRange.from} onChange={(e) => setTrRange({ ...trRange, from: Number(e.target.value) })} aria-label="해석 시작 장" />
+            ~
+            <input type="number" min={1} max={book.pageCount} value={trRange.to} onChange={(e) => setTrRange({ ...trRange, to: Number(e.target.value) })} aria-label="해석 끝 장" />
+            장
+          </span>
+          <button className="primary" onClick={() => translateRange(trRange.from, trRange.to)} disabled={!!busy}>범위 해석</button>
+          <span className="muted">예상 {range.pages}장{span > MAX_TRANSLATE_PAGES && `(한 번에 최대 ${MAX_TRANSLATE_PAGES}장)`} · 약 {fmtTokens(range.tokens)} 토큰 · Claude 약 {fmtUsd(range.claudeUsd)} · Groq 무료</span>
+          <label className="row muted"><input type="checkbox" checked={auto} onChange={(e) => { setAuto(e.target.checked); localStorage.setItem('autoTranslate', e.target.checked ? '1' : '0'); }} /> 넘기면 자동 해석</label>
+          <button onClick={openCollected} disabled={!!busy}>해석 모아 보기·저장</button>
+          <span className="engine"><EngineSelect /></span>
           {skipped && <p className="muted" role="status">{skipped}</p>}
         </section>
 
-        <div className="row toolrow">
-          <div className="tabs" role="tablist" aria-label="보기와 도구">
-            {tabs.map(([t, label]) => <button key={t} role="tab" aria-selected={tab === t} onClick={() => { setTab(t); setSel(''); }}>{label}</button>)}
-          </div>
-          <span style={{ marginLeft: 'auto' }}><EngineSelect /></span>
+        <div className="tabs slim toolrow" role="tablist" aria-label="보기와 도구">
+          {tabs.map(([t, label]) => <button key={t} role="tab" aria-selected={tab === t} onClick={() => { setTab(t); setSel(''); }}>{label}</button>)}
         </div>
 
-        <div className={`reader${aligned ? ' aligned' : ''}${solo ? ' solo' : ''}`} data-mode={reading ? 'read' : 'tool'}>
+        <div className={`reader${aligned ? ' aligned' : ''}${solo ? ' solo' : ''}`} data-mode={reading ? 'read' : 'tool'}
+          onPointerDown={swipeStart} onPointerMove={swipeMove} onPointerUp={swipeEnd} onPointerCancel={swipeEnd}
+          onMouseDown={(e) => { if (swipe.current) e.preventDefault(); }}>
           <div className="col-head src">
             <strong>원서</strong>
-            <span className="muted">{at(page)}</span>
             {noFile ? (
               <p className="muted">백업에서 가져온 책이라 원본 PDF가 이 기기에 없습니다. 글자·해석·메모는 그대로 쓸 수 있고, 서재에 같은 PDF 파일을 넣으면 원본 쪽 보기도 됩니다.</p>
             ) : hwp ? (
               <p className="muted">한글 문서는 글자로만 보여 줍니다. 쪽 나눔은 한글에 마지막으로 저장된 배치를 따르므로 한글 화면과 조금 다를 수 있습니다.</p>
             ) : (
-              <div className="tabs">
+              <div className="tabs slim">
                 <button aria-selected={view === 'text'} onClick={() => setView('text')}>글자로 보기</button>
                 <button aria-selected={view === 'image'} onClick={() => setView('image')}>원본 쪽 보기</button>
               </div>
@@ -587,7 +629,7 @@ export default function Reader() {
           {textView ? (
             <div ref={textRef} className="original" lang={korean ? 'ko' : 'en'} style={rows}>
               {lead > 0 && <p className="muted" lang="ko" style={order(1)}>스캔한 쪽이라 그림에서 읽은 글자입니다. 틀린 글자가 있을 수 있으니 중요한 곳은 &lsquo;원본 쪽 보기&rsquo;로 확인하세요.</p>}
-              {paras.length ? paras.map((p, i) => <p key={i} style={order(2 * i + 2)}><Highlight text={p} q={query} marks={marks} /></p>) : (
+              {paras.length ? paras.map((p, i) => <p key={i} style={order(2 * i + 2)}>{(srcPieces?.[i] ?? [p]).map((x, k) => formula(x, k, (t) => <Highlight text={t} q={query} marks={marks} />))}</p>) : (
                 <p className="muted" lang="ko">{hwp ? '이 쪽에는 글자가 없습니다(그림·도형만 있을 수 있음).' : ocr && !cur.ocr ? '스캔한 쪽입니다. 글자를 읽는 중이니 잠시 기다려 주세요…' : <>이 쪽에서 글자를 찾지 못했습니다(그림만 있는 쪽일 수 있음). &lsquo;원본 쪽 보기&rsquo;로 확인하세요.</>}</p>
               )}
             </div>
@@ -607,12 +649,12 @@ export default function Reader() {
             <>
               <div className="col-head ko">
                 <strong>해석</strong>
-                {tr && <button onClick={translate} disabled={!!busy}>다시 해석</button>}
+                {tr && <button className="slim" onClick={translate} disabled={!!busy}>다시 해석</button>}
               </div>
               {tr ? (
                 <div className="translation" lang="ko" style={rows}>
                   {aligned && lead > 0 && <p className="spacer" aria-hidden="true" />}
-                  {ko.map((t, i) => <p key={i} style={order(2 * i + 3)}>{t}</p>)}
+                  {ko.map((t, i) => <p key={i} style={order(2 * i + 3)}>{(koPieces?.[i] ?? [t]).map((x, k) => formula(x, k, (s) => s))}</p>)}
                 </div>
               ) : (
                 <div className="translation empty">
@@ -782,7 +824,7 @@ export default function Reader() {
                 <ul>{cur.hidden.map((h, i) => <li key={i}>&ldquo;{h.text}&rdquo; <span className="muted">— {h.reason}</span></li>)}</ul>
               </div>
             )}
-            {textView && paras.length > 0 && <p className="muted">원서의 단어나 문장을 드래그해서 고르면 해석·인용 복사·형광펜·단어장 버튼이 나옵니다.</p>}
+            <p className="muted">장 넘기기: 빈 곳을 좌우로 끌기(휴대폰은 화면을 옆으로 밀기) 또는 키보드 ←→.{textView && paras.length > 0 && ' 원서의 단어나 문장을 드래그해서 고르면 해석·인용 복사·형광펜·단어장 버튼이 나옵니다.'}</p>
           </div>
         </div>
       </main>

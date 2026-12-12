@@ -85,7 +85,8 @@ const TASKS: Record<string, string> = {
     'opening and closing fragments in full, as the matching part of those sentences. <glossary>, when given, lists terms as "English => 한국어": ' +
     'use exactly those Korean renderings every time. ' +
     'Give exactly one Korean paragraph for each paragraph of the text (paragraphs are separated by blank lines), in the same order. ' +
-    'Keep numbers, footnote marks, formulas and names. Put the whole translation inside <translation></translation> tags: ' +
+    'Keep numbers, footnote marks and names. Copy formulas and equations character for character as they appear, even if a symbol looks wrong: ' +
+    'the reader shows them from the page image. Put the whole translation inside <translation></translation> tags: ' +
     'anything outside the tags is thrown away. ' +
     'Use the plain written style (-다) throughout, as in a published Korean translation, and write only Korean Hangul ' +
     '(plus the English terms kept in parentheses): never Japanese or Chinese characters.',
@@ -275,7 +276,7 @@ async function claude(deps: Deps, model: Model, system: string, user: string): P
 
 /** The text inside <translation> (to the end if the closing tag was cut off); the whole reply if the model left the tags out.
  *  Haiku sometimes opened with a remark about the glossary or the paragraph count; the tags keep that out of the page. */
-export const unwrap = (t: string) => (t.match(/<translation>([\s\S]*?)(?:<\/translation>|$)/)?.[1] ?? t).trim();
+export const unwrap = (t: string) => (t.match(/<translation>([\s\S]*?)(?:<\/translation>|$)/)?.[1] ?? t).replace(/<\/?translation>/g, '').trim(); // a doubled or stray tag never shows
 
 /** Kana and CJK ideographs in a reply that the source text does not have. */
 const foreign = (out: string, src: string) => (out.match(/[\u3040-\u30ff\u3400-\u9fff]/g) ?? []).filter((c) => !src.includes(c)).length;

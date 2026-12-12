@@ -311,6 +311,8 @@ test('translation: only the text inside <translation> reaches the page, on both 
   assert.equal((await (await handle(req({ task: 'translate', text: 'One.\n\nTwo.' }), deps())).json()).text, '첫 문단.\n\n둘째 문단.');
   assert.equal((await (await handle(req({ task: 'translate', text: 'Free.', engine: 'groq' }), deps())).json()).text, '무료 해석.');
   assert.equal(unwrap('태그 없이 온 해석.'), '태그 없이 온 해석.');
+  assert.equal(unwrap('<translation>\n<translation> 물체의 관성은?\n\n1) A. Einstein</translation>'), '물체의 관성은?\n\n1) A. Einstein');
+  assert.equal(unwrap('물체의 관성은?</translation>'), '물체의 관성은?');
   assert.equal(unwrap('<translation>잘린 해석\n\n(답이 길어 일부가 잘렸습니다)'), '잘린 해석\n\n(답이 길어 일부가 잘렸습니다)');
   // other tasks are not touched
   mockFetch({ claude: claudeReply('<translation>x</translation> 설명') });

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { toParagraphs, inkContrast, hiddenReason, searchPages, rankPages, chunkPages, stripZeroWidth, isKorean, questionWords, edgeRepeats, translateEstimate, fmtTokens, fmtUsd, splitQuiz, bestSentence, ocrText, needsOcr, brokenText, pageNumberIn, detectPageNumbers, fileForPrinted, printedLabel, columnOrder, pageKind, parseGlossary, glossaryFor, glossarySample, pageEdges } from './text.ts';
+import { toParagraphs, inkContrast, hiddenReason, searchPages, rankPages, chunkPages, stripZeroWidth, isKorean, questionWords, edgeRepeats, translateEstimate, fmtTokens, fmtUsd, splitQuiz, bestSentence, ocrText, needsOcr, brokenText, pageNumberIn, detectPageNumbers, fileForPrinted, printedLabel, columnOrder, pageKind, parseGlossary, glossaryFor, glossarySample, pageEdges, groupLines, isMathLine, formulaBlocks, withFormulas, untag } from './text.ts';
 
 test('toParagraphs splits on big gaps and re-joins hyphens', () => {
   const out = toParagraphs([
@@ -225,4 +225,39 @@ test('glossary: parse, pick the terms on a page, sample the book; page edges for
   assert.equal(pageEdges('First para.\n\nThe last paragraph stops in the', 'middle of a sentence.\n\nNext para.'),
     '[end of the previous page] The last paragraph stops in the\n[start of the next page] middle of a sentence.');
   assert.equal(pageEdges(undefined, undefined), '');
+});
+
+test('groupLines keeps a superscript on its line and drops hidden items but keeps their line break', () => {
+  const bit = (str: string, x: number, y: number, h = 10, eol = false, skip = false) => ({ str, x, y, w: str.length * 5, h, eol, skip });
+  const ls = groupLines([bit('E = mc', 72, 700), bit('2', 102, 704, 7, true), bit('secret', 72, 680, 10, true, true), bit('Next line', 72, 680, 10, true)]);
+  assert.deepEqual(ls.map((l) => l.text), ['E = mc2', 'Next line']);
+  assert.equal(ls[0].hi, 711, 'the superscript raises the top of the line');
+  assert.equal(ls[0].lo, 700);
+});
+
+test('isMathLine: display formulas, not prose that mentions one', () => {
+  for (const t of ['H# − E# = K# + C', 'E = mc2', 'lim x→0 sin x / x = 1', 'α + β = γ', 'f(x) = ∑ a n x n']) assert.ok(isMathLine(t), t);
+  for (const t of ['The energy E = mc2 of a body at rest is', 'N = 120 analysts were surveyed', '1) A. Einstein, Ann. d. Phys. 17. p. 891. 1905.', 'and x > 0.', 'C++', '12']) assert.ok(!isMathLine(t), t);
+});
+
+test('formulaBlocks joins formula lines and their equation number into one box', () => {
+  const l = (text: string, y: number, x = 72, x1 = 300) => ({ text, y, h: 10, x, x1, lo: y, hi: y + 10 });
+  const fs = formulaBlocks([l('because the energy of the body changes we can put', 760), l('H0 − E0 = K0 + C', 730, 150, 250), l('H1 − E1 = K1 + C', 715, 150, 250), l('(1)', 715, 500, 515), l('since C does not change during the emission of light.', 690), l('x = 10', 600)]);
+  assert.equal(fs.length, 2);
+  assert.deepEqual(fs[0].lines, ['H0 − E0 = K0 + C', 'H1 − E1 = K1 + C', '(1)']);
+  assert.deepEqual(fs[0].rect, [150, 712, 515, 743]);
+  assert.deepEqual(fs[1].lines, ['x = 10'], 'far below: a separate formula');
+});
+
+test('withFormulas puts each formula once where its text was, in the original and in a translation', () => {
+  const f = [{ lines: ['H# − E# = K# + C', 'H$ − E$ = K$ + C'] }];
+  assert.deepEqual(withFormulas(['So we can put: H# − E# = K# + C H$ − E$ = K$ + C because C does not change.', 'Next paragraph.'], f),
+    [['So we can put: ', 0, ' because C does not change.'], ['Next paragraph.']]);
+  assert.deepEqual(withFormulas(['H#−E# = K#+C', 'H$ − E$ = K$ + C 이므로 다음을 얻는다.'], f), [[0], ['이므로 다음을 얻는다.'].map((t) => ' ' + t)],
+    'spaces may differ; a formula cut across paragraphs shows once and its rest is dropped');
+  assert.deepEqual(withFormulas(['H₀ − E₀ = K₀ + C 이다.'], f), [['H₀ − E₀ = K₀ + C 이다.']], 'a rewritten formula stays as text');
+});
+
+test('untag drops a stray translation tag', () => {
+  assert.equal(untag('<translation> 물체의 관성은 그 에너지 함량에 의존하는가?\n\n1) A. Einstein'), '물체의 관성은 그 에너지 함량에 의존하는가?\n\n1) A. Einstein');
 });
