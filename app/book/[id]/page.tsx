@@ -133,6 +133,7 @@ export default function Reader() {
   const imgWrapRef = useRef<HTMLDivElement>(null);
   const textRef = useRef<HTMLDivElement>(null);
   const swipe = useRef<{ x: number; y: number; sel: string } | null>(null);
+  const wrapRef = useRef<HTMLElement>(null), readerRef = useRef<HTMLDivElement>(null); // the area a swipe starts on; the columns that follow it
   const [math, setMath] = useState<{ page: number; scale: number; formulas: Formula[] } | null>(null);
   const [spot, setSpot] = useState<number | null>(null); // the formula to point out on the page image
   const spotRef = useRef<HTMLDivElement>(null);
@@ -273,6 +274,34 @@ export default function Reader() {
     addEventListener('pointerdown', onDown); addEventListener('keydown', onKey); addEventListener('ai-notice', onNotice);
     return () => { removeEventListener('pointerdown', onDown); removeEventListener('keydown', onKey); removeEventListener('ai-notice', onNotice); };
   }, []);
+
+  // A pasted picture (a screen capture) anywhere on this page opens 문풀 and becomes its text; other boxes keep their own paste.
+  useEffect(() => {
+    const onPaste = (e: ClipboardEvent) => {
+      const t = e.target as HTMLElement;
+      if (t.closest?.('input, textarea, [contenteditable]') && t.getAttribute('aria-label') !== '풀 문제') return;
+      const f = [...(e.clipboardData?.items ?? [])].find((i) => i.kind === 'file' && i.type.startsWith('image/'))?.getAsFile();
+      if (!f) return;
+      e.preventDefault();
+      setTab('quiz'); setSel('');
+      quizFromImage(f);
+    };
+    addEventListener('paste', onPaste);
+    return () => removeEventListener('paste', onPaste);
+  });
+
+  // A quick sideways swipe must not also become a browser fling: a phone then drops the next tap (▶ did nothing once).
+  // Not while a selection is being made or with two fingers (zoom).
+  useEffect(() => {
+    const el = wrapRef.current;
+    if (!el) return;
+    const onMove = (e: TouchEvent) => {
+      const s = swipe.current, t = e.touches[0];
+      if (s && e.cancelable && e.touches.length === 1 && Math.abs(t.clientX - s.x) > 2 * Math.abs(t.clientY - s.y) && (getSelection()?.toString() ?? '') === s.sel) e.preventDefault();
+    };
+    el.addEventListener('touchmove', onMove, { passive: false });
+    return () => el.removeEventListener('touchmove', onMove);
+  }, [book]);
 
   // Keyboard paging.
   useEffect(() => {
@@ -533,6 +562,19 @@ export default function Reader() {
     });
   }
 
+  /** '캡처 붙여넣기': read a picture from the clipboard (phones have no Ctrl+V). The browser may ask first. */
+  async function pasteQuiz() {
+    try {
+      for (const item of await navigator.clipboard.read()) {
+        const type = item.types.find((t) => t.startsWith('image/'));
+        if (type) return await quizFromImage(await item.getType(type));
+      }
+      flash('클립보드에 사진이 없습니다. 문제를 캡처(복사)한 뒤 다시 눌러 주세요.');
+    } catch {
+      flash('브라우저가 클립보드를 읽지 못하게 했습니다. 문제 칸을 길게 눌러 붙여넣기(Ctrl+V) 하거나 ‘문제 사진·캡처 넣기’를 쓰세요.');
+    }
+  }
+
   const citeLabel = (p: number, k?: number) => (k ? `#${k} ${p}장` : at(p));
 
   function cite(p: number, k?: number) {
@@ -542,24 +584,25 @@ export default function Reader() {
   }
 
   /**
-   * Turn the page by dragging sideways (a finger anywhere, a mouse on blank space: a mouse drag over text selects it for
-   * the selection tools, and one from blank space must not start a selection). Left = next page, as in a book. The page follows the drag a little.
+   * Turn the page by dragging sideways anywhere on the reading area, the empty space under a short page too (a finger
+   * anywhere, a mouse on blank space: a mouse drag over text selects it for the selection tools, and one from blank space
+   * must not start a selection). Left = next page, as in a book. The columns follow the drag a little.
    */
-  function swipeStart(e: PointerEvent<HTMLDivElement>) {
+  function swipeStart(e: PointerEvent<HTMLElement>) {
     const t = e.target as HTMLElement;
-    if (!e.isPrimary || e.button !== 0 || t.closest('input, textarea, select, button, a, summary, .tool, .split')) return;
+    if (!e.isPrimary || e.button !== 0 || t.closest('input, textarea, select, button, a, summary, .toolline, .tool, .split')) return;
     if (e.pointerType === 'mouse' && t.closest('p, li')) return;
     swipe.current = { x: e.clientX, y: e.clientY, sel: getSelection()?.toString() ?? '' };
     try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* a pointer that already ended */ }
   }
-  function swipeMove(e: PointerEvent<HTMLDivElement>) {
+  function swipeMove(e: PointerEvent<HTMLElement>) {
     const s = swipe.current, dx = s ? e.clientX - s.x : 0;
-    if (s && Math.abs(dx) > Math.abs(e.clientY - s.y)) e.currentTarget.style.transform = `translateX(${dx / 3}px)`;
+    if (s && readerRef.current && Math.abs(dx) > Math.abs(e.clientY - s.y)) readerRef.current.style.transform = `translateX(${dx / 3}px)`;
   }
-  function swipeEnd(e: PointerEvent<HTMLDivElement>) {
+  function swipeEnd(e: PointerEvent<HTMLElement>) {
     const s = swipe.current;
     swipe.current = null;
-    e.currentTarget.style.transform = '';
+    if (readerRef.current) readerRef.current.style.transform = '';
     if (!s || e.type === 'pointercancel') return;
     const dx = e.clientX - s.x, dy = e.clientY - s.y, sel = getSelection()?.toString() ?? '';
     if (Math.abs(dx) < 60 || Math.abs(dx) < 2 * Math.abs(dy) || (sel && sel !== s.sel)) return; // too short, mostly up-down, or selecting
@@ -659,7 +702,7 @@ export default function Reader() {
     typeof x === 'number' ? <FormulaImg key={k} pdf={pdf!} page={page} f={fm!.formulas[x]} scale={(fm!.scale * fs) / 17} onLocate={() => locate(x)} /> : <Fragment key={k}>{text(x)}</Fragment>;
   // The first five tools are on the row; the rest open from 더보기 (which then shows the one in use).
   const tabs: [Tab, string][] = [['tr', '원서·해석'], ['sum', '요약'], ['ask', '질문'], ['find', '찾기'], ['notes', `메모 ${notes.length + words.length || ''}`.trim()],
-    ['quiz', '퀴즈'], ['cite', '인용·관련 논문'], ['glossary', `용어집 ${glossary ? parseGlossary(glossary).length : ''}`.trim()], ['hidden', `숨은 글자 ${allHidden.length}`]];
+    ['quiz', '문풀'], ['cite', '인용·관련 논문'], ['glossary', `용어집 ${glossary ? parseGlossary(glossary).length : ''}`.trim()], ['hidden', `숨은 글자 ${allHidden.length}`]];
   const extra = tabs.slice(5), extraOn = extra.find(([t]) => t === tab);
   const tabBtn = ([t, label]: [Tab, string]) => <button key={t} role="tab" aria-selected={tab === t} onClick={() => { setTab(t); setSel(''); closeMenus(); }}>{label}</button>;
 
@@ -707,13 +750,15 @@ export default function Reader() {
         </p>
       )}
 
-      <main className="read-wrap">
+      <main className="read-wrap" ref={wrapRef}
+        onPointerDown={swipeStart} onPointerMove={swipeMove} onPointerUp={swipeEnd} onPointerCancel={swipeEnd}
+        onMouseDown={(e) => { if (swipe.current) e.preventDefault(); }}>
         {/* A short row: the main tools, then menus for what is changed seldom (more tools, view, translation settings). */}
         <div className="toolline">
           <div className="row toolrow">
             <div className="tabs slim" role="tablist" aria-label="도구">{tabs.slice(0, 5).map(tabBtn)}</div>
             <details className={`menu${extraOn ? ' on' : ''}`} name="menu">
-              <summary title="퀴즈 · 인용·관련 논문 · 용어집 · 숨은 글자">{extraOn?.[1] ?? '더보기'}</summary>
+              <summary title="문풀(문제 풀이) · 인용·관련 논문 · 용어집 · 숨은 글자">{extraOn?.[1] ?? '더보기'}</summary>
               <div className="panel tabs slim" role="tablist" aria-label="도구 더보기">{extra.map(tabBtn)}</div>
             </details>
           </div>
@@ -758,9 +803,7 @@ export default function Reader() {
         </div>
         {skipped && <p className="muted skipped" role="status">{skipped}</p>}
 
-        <div className={`reader${aligned ? ' aligned' : ''}${colKey === 'ko' ? ' narrow' : ''}`} data-mode={reading ? 'read' : 'tool'} style={readerStyle}
-          onPointerDown={swipeStart} onPointerMove={swipeMove} onPointerUp={swipeEnd} onPointerCancel={swipeEnd}
-          onMouseDown={(e) => { if (swipe.current) e.preventDefault(); }}>
+        <div className={`reader${aligned ? ' aligned' : ''}${colKey === 'ko' ? ' narrow' : ''}`} data-mode={reading ? 'read' : 'tool'} style={readerStyle} ref={readerRef}>
           {showImg && <div className="col-head img" style={colOf('img')}><strong>원본 쪽</strong>{viewToggle}</div>}
           {textView && (
             <div className="col-head src" style={colOf('src')}>
@@ -883,18 +926,18 @@ export default function Reader() {
             {tab === 'quiz' && (
               <div className="stack">
                 <form className="stack" onSubmit={(e) => { e.preventDefault(); solveQuiz(); }}>
-                  <textarea rows={6} style={{ width: '100%' }} value={quizText} onChange={(e) => setQuizText(e.target.value)} aria-label="퀴즈 문제"
-                    onPaste={(e) => { const f = [...e.clipboardData.files].find((x) => x.type.startsWith('image/')); if (f) { e.preventDefault(); quizFromImage(f); } }}
-                    placeholder={'퀴즈 문제를 그대로 붙여 넣으세요. 여러 문제도 됩니다.\n1. Which organelle produces energy?\na) nucleus  b) mitochondria\n2. 기회비용이란?'} />
+                  <textarea rows={6} style={{ width: '100%' }} value={quizText} onChange={(e) => setQuizText(e.target.value)} aria-label="풀 문제"
+                    placeholder={'풀 문제를 그대로 붙여 넣으세요. 여러 문제도 됩니다. 캡처한 사진은 Ctrl+V(휴대폰은 ‘캡처 붙여넣기’).\n1. Which organelle produces energy?\na) nucleus  b) mitochondria\n2. 기회비용이란?'} />
                   <div className="row">
                     <label className="row muted"><input type="checkbox" checked={quizAi} onChange={(e) => setQuizAi(e.target.checked)} /> AI가 정답과 근거도 찾기</label>
                     <button className="primary" disabled={!!busy || !quizText.trim()}>빠르게 찾기</button>
+                    <button type="button" onClick={pasteQuiz} disabled={!!busy}>캡처 붙여넣기</button>
                     <label className="button-like">
                       문제 사진·캡처 넣기
                       <input type="file" accept="image/*" className="visually-hidden" onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) quizFromImage(f); }} aria-label="문제 사진·캡처 넣기" />
                     </label>
                   </div>
-                  <p className="muted">화면 캡처는 이 칸에 바로 붙여 넣어도(Ctrl+V) 글자로 바뀝니다. 사진에서 읽은 글자는 틀릴 수 있으니 한 번 훑어보고 찾으세요.</p>
+                  <p className="muted">캡처한 문제 사진은 이 책 화면 어디서나 Ctrl+V로 붙여 넣으면(휴대폰은 &lsquo;캡처 붙여넣기&rsquo;) 글자로 바뀌어 이 칸에 들어옵니다. 사진에서 읽은 글자는 틀릴 수 있으니 한 번 훑어보고 찾으세요.</p>
                   {ocr && <p className="error">스캔본 글자를 아직 읽는 중입니다({ocr.total - ocr.done}장 남음). 다 읽기 전에는 그 쪽들이 찾기에서 빠집니다.</p>}
                   <p className="muted">관련 쪽은 AI 없이 바로 보여 주고, AI 정답은 이어서 채워집니다. 문제는 번호(1. 2. …)나 빈 줄로 나누고, 한 번에 {MAX_QUIZ}문제까지. &lsquo;45쪽&rsquo;처럼 쪽을 적으면 책에 인쇄된 그 쪽을 먼저 봅니다. AI 답은 틀릴 수 있으니 근거 표시를 눌러 꼭 확인하세요.</p>
                 </form>

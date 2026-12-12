@@ -81,10 +81,11 @@ button.slim { padding: 3px 10px; font-size: 14px; }
 .original, .page-col, .translation { grid-row: 2; min-width: 0; }
 .reader.aligned .original, .reader.aligned .translation { display: grid; grid-template-rows: subgrid; }
 .after { grid-column: 1 / -1; }
-/* drag sideways on blank space (a finger anywhere) to turn the page */
-.reader { cursor: grab; transition: transform .15s; }
-.reader p, .reader li, .reader .tool { cursor: auto; }
-.reader[data-mode=read], .reader[data-mode=tool] > :not(.tool) { touch-action: pan-y pinch-zoom; }
+/* drag sideways on blank space (a finger anywhere) to turn the page; the reading area reaches the bottom of the screen,
+   so the empty space under a short page turns it too (a little less than the screen: no scroll bar from the header) */
+.read-wrap { min-height: calc(100vh - 64px); min-height: calc(100dvh - 64px); cursor: grab; touch-action: pan-y pinch-zoom; }
+.read-wrap p, .read-wrap li, .read-wrap .tool, .toolline { cursor: auto; }
+.reader { transition: transform .15s; }
 /* a formula cut from the page image, on the page's own colour; '원본' marks it, a click points it out on the page image */
 .original p:empty, .translation p:empty { margin: 0; } /* the rest of a formula shown in the paragraph before */
 button.formula { position: relative; display: block; max-width: 100%; margin: 10px auto 6px; padding: 2px 6px; background: none; border: 1px dashed transparent; border-radius: 6px; }

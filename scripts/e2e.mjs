@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 
 // Uses a globally installed Playwright (CommonJS require honours NODE_PATH).
-const { chromium } = createRequire(import.meta.url)('playwright');
+const { chromium, devices } = createRequire(import.meta.url)('playwright');
 
 const shots = process.argv[2];
 const dir = mkdtempSync(join(tmpdir(), 'wonseo-e2e-'));
@@ -277,6 +277,12 @@ try {
   assert.equal(await pageNo(), '2');
   await mouseDrag(bx, by, 200);
   await page.locator('.original').getByText('Cells are the basic unit of life.').waitFor();
+  const below = page.viewportSize().height - 60; // the empty space under this short page is part of the reading area too
+  assert.equal(await page.evaluate((y) => document.elementFromPoint(400, y).tagName, below), 'MAIN');
+  await mouseDrag(400, below, -200);
+  await page.locator('.original').getByText('Photosynthesis turns light').waitFor();
+  await mouseDrag(400, below, 200);
+  await page.locator('.original').getByText('Cells are the basic unit of life.').waitFor();
   await page.getByRole('tab', { name: '해석' }).click(); // dismisses the selection bar
 
   // Range translation skips cached pages; collected view and download.
@@ -445,8 +451,8 @@ try {
   assert.deepEqual(sent.findLast((b) => b.task === 'keywords'), { task: 'keywords', engine: 'groq', question: '빛을 에너지로' });
 
   // Quiz: pasted questions are split, related pages show at once, then the AI answer with its page.
-  await more('퀴즈');
-  await page.getByLabel('퀴즈 문제').fill('1. Which organelle produces energy?\na) nucleus\nb) mitochondria\n2. 광합성이란?');
+  await more('문풀');
+  await page.getByLabel('풀 문제').fill('1. Which organelle produces energy?\na) nucleus\nb) mitochondria\n2. 광합성이란?');
   const quizFrom = sent.length;
   await page.getByRole('button', { name: '빠르게 찾기' }).click();
   const q1 = page.getByRole('region', { name: '문제 1' }), q2 = page.getByRole('region', { name: '문제 2' });
@@ -545,14 +551,31 @@ try {
   await goTo(1);
 
   // Quiz from a screenshot: its text fills the quiz box, then related pages are found (English and Korean questions).
-  await more('퀴즈');
+  await more('문풀');
   await page.getByLabel('AI가 정답과 근거도 찾기').uncheck();
   await page.getByLabel('문제 사진·캡처 넣기').setInputFiles('tests/fixtures/quiz.png');
-  await page.waitForFunction(() => /엽록체/.test(document.querySelector('textarea[aria-label="퀴즈 문제"]')?.value ?? ''), null, { timeout: 60000 });
-  assert.match(await page.getByLabel('퀴즈 문제').inputValue(), /1\. What packages proteins\?\s*a\) Golgi apparatus\s*b\) nucleus\s*2\. 엽록체는/);
+  await page.waitForFunction(() => /엽록체/.test(document.querySelector('textarea[aria-label="풀 문제"]')?.value ?? ''), null, { timeout: 60000 });
+  assert.match(await page.getByLabel('풀 문제').inputValue(), /1\. What packages proteins\?\s*a\) Golgi apparatus\s*b\) nucleus\s*2\. 엽록체는/);
   await page.getByRole('button', { name: '빠르게 찾기' }).click();
   assert.match(await page.getByRole('region', { name: '문제 1' }).innerText(), /관련 장\s*2장[\s\S]*Golgi apparatus packages proteins/);
   assert.match(await page.getByRole('region', { name: '문제 2' }).innerText(), /관련 장\s*4장[\s\S]*엽록체는 빛 에너지를/);
+  // A capture pasted anywhere on the book page (Ctrl+V) opens 문풀 and is read the same way.
+  const quizPng = readFileSync('tests/fixtures/quiz.png').toString('base64');
+  const quizRead = () => page.waitForFunction(() => /엽록체/.test(document.querySelector('textarea[aria-label="풀 문제"]')?.value ?? ''), null, { timeout: 60000 });
+  await page.getByLabel('풀 문제').fill('');
+  await page.getByRole('tab', { name: '해석' }).click();
+  await page.evaluate((b64) => { const dt = new DataTransfer(); dt.items.add(new File([Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))], 'capture.png', { type: 'image/png' }));
+    document.body.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true })); }, quizPng);
+  await page.locator('.toolrow details.menu.on > summary', { hasText: '문풀' }).waitFor(); // 문풀 opened
+  await quizRead();
+  // '캡처 붙여넣기' reads a picture from the clipboard (phones have no Ctrl+V); a clipboard with no picture says so.
+  await page.getByLabel('풀 문제').fill('');
+  await page.evaluate(() => navigator.clipboard.writeText('just text'));
+  await page.getByRole('button', { name: '캡처 붙여넣기' }).click();
+  await page.locator('.toast', { hasText: '클립보드에 사진이 없습니다' }).waitFor();
+  await page.evaluate(async (b64) => navigator.clipboard.write([new ClipboardItem({ 'image/png': new Blob([Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))], { type: 'image/png' }) })]), quizPng);
+  await page.getByRole('button', { name: '캡처 붙여넣기' }).click();
+  await quizRead();
   await page.reload();
   await page.locator('.original').getByText(/Ribosomes build proteins/).waitFor();
   assert.equal(await page.getByText(/스캔본 글자 읽는 중/).count(), 0, 'OCR text was saved; not read again');
@@ -697,6 +720,32 @@ try {
   if (shots) await p2.screenshot({ path: join(shots, '5c-other-device.png') });
   await other.close();
 
+  // A phone (touch): a quick swipe turns the page, and the next tap still works (the swipe once became a browser
+  // fling, and the phone dropped the tap that stopped it: ▶ did nothing on the first press).
+  const touch = await browser.newContext({ ...devices['Galaxy S9+'] });
+  await touch.route('**/functions/v1/wonseo-ai', (route) => route.fulfill({ json: { claude: true, groq: true, claudeLeftUsd: 0.5, groqLeft: 100 } }));
+  const tp = await touch.newPage();
+  tp.setDefaultTimeout(10000);
+  await tp.goto(base);
+  await tp.getByText('아직 서재가 비어 있습니다.').waitFor();
+  await tp.locator('input[type=file][accept*=pdf]').setInputFiles(bookD);
+  await tp.getByRole('link', { name: 'Two Columns' }).click();
+  const onPage = (n, timeout = 10000) => tp.waitForFunction((v) => document.querySelector('[aria-label="파일 장 번호로 이동"]')?.value === v, String(n), { timeout });
+  const cdp = await touch.newCDPSession(tp);
+  const touchSwipe = async (x0, y, dx) => { const t = (type, x) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] });
+    await t('touchStart', x0); for (let i = 1; i <= 6; i++) await t('touchMove', x0 + (dx * i) / 6); await t('touchEnd'); };
+  const tline = await tp.locator('.original p').first().boundingBox();
+  assert.ok(tline.y + 10 < tp.viewportSize().height, 'the text is on the first screen');
+  await touchSwipe(280, tline.y + 10, -230); // a quick swipe over the text, to the left
+  await onPage(2);
+  await tp.getByRole('button', { name: '다음 장' }).tap();
+  await onPage(3, 3000); // the first tap after a swipe
+  await touchSwipe(40, (await tp.locator('.original p').first().boundingBox()).y + 10, 230); // and back
+  await onPage(2);
+  await tp.getByRole('button', { name: '이전 장' }).tap();
+  await onPage(1, 3000);
+  await touch.close();
+
   // A tab left open after a deploy says a newer version is live.
   await page.route('**/version.txt', (route) => route.fulfill({ body: 'newer-build' }));
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
@@ -722,9 +771,9 @@ try {
   await page.getByRole('button', { name: '인용 복사' }).click();
   await page.getByRole('status').filter({ hasText: '복사했습니다' }).waitFor();
   assert.equal(await clip(), '"Enzymes speed up chemical reactions." ("Printed Reader", n.d., p. 4)', 'a quote cites the printed page (4), not the file page (6)');
-  await more('퀴즈');
+  await more('문풀');
   await page.getByLabel('AI가 정답과 근거도 찾기').uncheck();
-  await page.getByLabel('퀴즈 문제').fill('5쪽에서 무엇을 만드나?');
+  await page.getByLabel('풀 문제').fill('5쪽에서 무엇을 만드나?');
   await page.getByRole('button', { name: '빠르게 찾기' }).click();
   assert.match(await page.getByRole('region', { name: '문제 1' }).innerText(), /관련 장\s*7장 · 책 5쪽[\s\S]*Ribosomes make proteins\./, 'a page named in the question goes first');
   await page.getByRole('link', { name: '← 서재' }).click();
