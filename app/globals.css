@@ -34,8 +34,10 @@ mark { background: var(--mark); color: inherit; }
 
 /* reader */
 .bar { position: sticky; top: 0; z-index: 5; background: var(--bg); border-bottom: 1px solid var(--line); padding: 4px 16px; font-size: 14px; }
-.bar button, .bar input, .trbar button, .trbar input, .trbar select { padding: 3px 8px; font-size: 14px; }
-.bar input[type=number], .trbar input[type=number] { width: 56px; }
+.bar button, .bar input, .pager button, .pager input, .trbar button, .trbar input, .trbar select { padding: 3px 8px; font-size: 14px; }
+.bar input[type=number], .pager input[type=number], .trbar input[type=number] { width: 56px; }
+/* page buttons float at the bottom right (the page also turns by dragging); bottom bars sit above them */
+.pager { position: fixed; right: 16px; bottom: 16px; z-index: 12; padding: 6px 8px; font-size: 14px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 2px 10px #0004; }
 .bar .status { margin: 2px 0; }
 .title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 40vw; }
 .read-wrap { max-width: 1400px; margin: 0 auto; padding: 12px 16px 80px; word-break: keep-all; overflow-wrap: break-word; } /* Korean breaks between words */
@@ -59,7 +61,9 @@ button.slim { padding: 3px 10px; font-size: 14px; }
 /* the line between two columns, over the title and text rows (its grid area); drag it (or ←→ when focused) to share the width differently */
 .split { position: absolute; grid-column: 1 / -1; top: 0; bottom: 0; width: 16px; transform: translateX(-50%); cursor: col-resize; touch-action: none; z-index: 1; }
 .split::after { content: ''; position: absolute; top: 0; bottom: 0; left: 7px; width: 1px; background: var(--line); }
+.split::before { content: ''; position: absolute; top: 2px; left: 4px; width: 8px; height: 28px; border: 1px solid var(--line); border-radius: 4px; background: var(--card); } /* grip on the title row */
 .split:hover::after, .split:focus-visible::after { left: 6px; width: 3px; background: var(--accent); }
+.split:hover::before, .split:focus-visible::before { border-color: var(--accent); }
 .split:focus-visible { outline: none; }
 .col-head { grid-row: 1; align-self: stretch; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; min-height: 30px; padding-bottom: 4px; margin-bottom: 12px; border-bottom: 2px solid var(--line); font-size: 14px; }
 .col-head .tabs { margin: 0 0 0 auto; }
@@ -85,21 +89,21 @@ button.formula .tag { position: absolute; top: -9px; right: -4px; padding: 0 4px
 .tool { grid-column: 2; grid-row: 1 / span 3; min-width: 0; }
 .reader[data-mode=tool] { grid-template-rows: auto auto 1fr; }
 .reader[data-mode=tool] .after { grid-column: 1; grid-row: 3; }
-.original p { margin: 0 0 1em; font-family: Georgia, 'Times New Roman', serif; font-size: 17px; line-height: 1.75; }
-.translation p { margin: 0 0 1em; font-size: 17px; line-height: 1.75; }
+.original p { margin: 0 0 1em; font-family: Georgia, 'Times New Roman', serif; font-size: var(--fs, 17px); line-height: 1.75; }
+.translation p { margin: 0 0 1em; font-size: var(--fs, 17px); line-height: 1.75; }
 .translation.empty { border: 1px dashed var(--line); border-radius: 12px; padding: 20px; text-align: center; }
 .translation.empty button { font-size: 17px; padding: 10px 20px; }
 .translation.empty p { margin: 12px 0 0; }
 .spacer { margin: 0 !important; }
 .tabs { display: flex; gap: 4px; flex-wrap: wrap; margin-bottom: 12px; }
 .tabs button[aria-selected=true], .tabs button[aria-pressed=true] { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
-.page-img { position: relative; display: inline-block; max-width: 100%; }
-.page-img canvas { display: block; max-width: 100%; height: auto; box-shadow: 0 1px 4px #0003; background: #fff; }
+.page-img { position: relative; }
+.page-img canvas { display: block; width: 100%; height: auto; box-shadow: 0 1px 4px #0003; background: #fff; }
 .hidden-box { position: absolute; border: 2px solid #e53935; background: #e5393533; }
 .hidden-list { border: 1px solid var(--danger); border-radius: 12px; padding: 10px 14px; }
-.selbar { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 10; box-shadow: 0 2px 10px #0004; display: flex; flex-wrap: wrap; gap: 6px; justify-content: center;
+.selbar { position: fixed; left: 50%; bottom: 64px; transform: translateX(-50%); z-index: 10; box-shadow: 0 2px 10px #0004; display: flex; flex-wrap: wrap; gap: 6px; justify-content: center;
   width: max-content; max-width: calc(100vw - 16px); padding: 6px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; }
-.toast { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 15; width: max-content; max-width: calc(100vw - 32px); margin: 0;
+.toast { position: fixed; left: 50%; bottom: 64px; transform: translateX(-50%); z-index: 15; width: max-content; max-width: calc(100vw - 32px); margin: 0;
   padding: 8px 14px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 2px 10px #0004; }
 mark.hl { background: var(--hl); }
 .field { display: flex; flex-direction: column; gap: 2px; }
@@ -125,14 +129,16 @@ blockquote { margin: 0; padding-left: 12px; border-left: 3px solid var(--hl); fo
   .after { order: 4; }
   .col-head.src, .col-head.img { margin-top: 16px; }
   .split { display: none; }
-  .layout { flex-wrap: nowrap; overflow-x: auto; padding-bottom: 2px; }
+  .toolline .toolrow { flex: 1 1 100%; } /* tabs on one row; view choice (scrolls) and text size share the next */
+  .layout { flex: 1 1 0; min-width: 0; flex-wrap: nowrap; overflow-x: auto; padding-bottom: 2px; }
+  .layout.size { flex: none; }
   .layout > * { flex: none; white-space: nowrap; }
   .reader.aligned .col-head { order: 0; margin-top: 0; }
   .reader.aligned .col-head.img { order: 99997; margin-top: 16px; }
   .reader.aligned .page-col { order: 99998; }
   .reader.aligned .original, .reader.aligned .translation { display: contents; }
   .reader.aligned .original > *, .reader.aligned .translation > * { order: var(--o); }
-  .reader.aligned .original > p { margin-bottom: 4px; color: var(--muted); font-size: 15px; line-height: 1.55; }
+  .reader.aligned .original > p { margin-bottom: 4px; color: var(--muted); font-size: calc(var(--fs, 17px) - 2px); line-height: 1.55; }
   .reader.aligned .translation > p { margin-bottom: 1.4em; }
   .reader.aligned .spacer, .reader.aligned .original > p.twin, .reader[data-mode=tool] > :not(.tool) { display: none; }
   .reader.aligned .after { order: 99999; }

@@ -129,14 +129,13 @@ async function paint(page: PDFPageProxy, canvas: HTMLCanvasElement, viewport: Pa
   }
 }
 
-/** Draw page n into the canvas at a CSS width; returns CSS px per PDF unit, or null if superseded. */
+/** Draw page n into the canvas sharp for a CSS width (CSS sizes it); returns the page size in PDF units, or null if superseded. */
 export async function renderPage(pdf: Pdf, n: number, canvas: HTMLCanvasElement, width: number) {
   const page = await pdf.getPage(n);
   running.get(canvas)?.cancel(); // before resizing, which clears the canvas
-  const scale = width / page.getViewport({ scale: 1 }).width;
-  const vp = page.getViewport({ scale: scale * devicePixelRatio });
+  const { width: w, height: h } = page.getViewport({ scale: 1 });
+  const vp = page.getViewport({ scale: (width / w) * devicePixelRatio });
   canvas.width = Math.ceil(vp.width);
   canvas.height = Math.ceil(vp.height);
-  canvas.style.width = `${width}px`;
-  return (await paint(page, canvas, vp)) ? scale : null;
+  return (await paint(page, canvas, vp)) ? { w, h } : null;
 }

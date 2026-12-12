@@ -202,17 +202,39 @@ try {
   await page.mouse.move(sb.x + sb.width / 2, sb.y + 60);
   await page.mouse.down(); await page.mouse.move(sb.x + sb.width / 2 + 120, sb.y + 60, { steps: 5 }); await page.mouse.up();
   assert.ok((await page.locator('.original').boundingBox()).width > src3.width + 80, 'dragging the line widens the text column');
+  // The page image follows its column while the line is dragged; the boxes on it stay on their words.
+  const cv = page.locator('.page-img canvas'), hb = page.locator('.hidden-box').first();
+  const [cv0, hb0] = await Promise.all([cv.boundingBox(), hb.boundingBox()]), px0 = await cv.evaluate((c) => c.width);
+  const s0 = await page.locator('.split').first().boundingBox();
+  await page.mouse.move(s0.x + s0.width / 2, s0.y + 60);
+  await page.mouse.down(); await page.mouse.move(s0.x + s0.width / 2 + 100, s0.y + 60, { steps: 5 });
+  assert.ok((await cv.boundingBox()).width > cv0.width + 60, 'the page image grows during the drag');
+  await page.mouse.up();
+  await page.waitForFunction((w) => document.querySelector('.page-img canvas').width > w, px0); // drawn again, sharp
+  const [cv1, hb1] = await Promise.all([cv.boundingBox(), hb.boundingBox()]);
+  assert.ok(Math.abs((hb1.x - cv1.x) / cv1.width - (hb0.x - cv0.x) / cv0.width) < 0.01 && Math.abs((hb1.y - cv1.y) / cv1.height - (hb0.y - cv0.y) / cv0.height) < 0.01,
+    'a hidden-text box stays on the same place of the page');
   await split.focus();
   const at0 = Number(await split.getAttribute('aria-valuenow'));
   await page.keyboard.press('ArrowLeft');
   assert.equal(Number(await split.getAttribute('aria-valuenow')), at0 - 2, 'arrow keys move the line too');
   assert.equal(await page.getByLabel('파일 장 번호로 이동').inputValue(), '1', 'resizing does not turn the page');
+  // Text size: original and translation grow together (kept on the device too).
+  await page.getByRole('button', { name: '글자 크게' }).click();
+  await page.getByRole('button', { name: '글자 크게' }).click();
+  for (const c of ['.original p', '.translation p']) assert.equal(await page.locator(c).first().evaluate((e) => getComputedStyle(e).fontSize), '19px', c);
   const srcW = (await page.locator('.original').boundingBox()).width;
   await page.reload();
-  await page.locator('.page-img canvas').waitFor();
+  await page.locator('.hidden-box').first().waitFor(); // the page image is drawn
   assert.equal(await layoutBtn('원본 쪽 | 글자 | 해석').getAttribute('aria-pressed'), 'true', 'the choice is kept');
   assert.ok(Math.abs((await page.locator('.original').boundingBox()).width - srcW) < 2, 'and so are the widths');
-  await page.waitForFunction(() => document.querySelector('.page-img canvas').style.width); // drawn
+  assert.equal(await page.locator('.original p').first().evaluate((e) => getComputedStyle(e).fontSize), '19px', 'and the text size');
+  await page.getByRole('button', { name: '글자 작게' }).click();
+  await page.getByRole('button', { name: '글자 작게' }).click();
+  // Page buttons float at the bottom right.
+  const pg = await page.getByRole('navigation', { name: '장 이동' }).boundingBox(), vw = page.viewportSize();
+  assert.ok(Math.abs(pg.x + pg.width - (vw.width - 16)) < 2 && Math.abs(pg.y + pg.height - (vw.height - 16)) < 2, `page buttons at the bottom right: ${JSON.stringify(pg)}`);
+  await page.waitForFunction(() => document.querySelector('.page-img canvas').height !== 150); // drawn (150: an empty canvas)
   if (shots) await page.screenshot({ path: join(shots, '2b-three-columns.png') });
   await layoutBtn('해석만').click();
   await page.locator('.translation').getByText('세포는 생명의 기본 단위입니다.').waitFor();

@@ -51,6 +51,7 @@ const LAYOUTS: Record<Lay, { cols: Col[]; label: string; title: string }> = {
   ko: { cols: ['ko'], label: '해석만', title: '해석만 읽기 좋은 폭으로' },
 };
 const GAP = 32, MIN_COL = 0.15; // px between columns (.reader column-gap); narrowest column, as a share of the width
+const FS_MIN = 12, FS_MAX = 30; // reading text size range in px (17 by default)
 
 function FormulaImg({ pdf, page, f, scale, onLocate }: { pdf: Pdf; page: number; f: Formula; scale: number; onLocate: () => void }) {
   const ref = useRef<HTMLCanvasElement>(null);
@@ -79,6 +80,7 @@ export default function Reader() {
   const [lay, setLay] = useState<Lay>('text'); // the saved choice; a tool or a formula click may switch it for now
   const [widths, setWidths] = useState<Record<string, number[]>>({}); // column shares per set of columns, e.g. 'img src ko'
   const [resized, setResized] = useState(0); // redraws the page image at its new width
+  const [fs, setFs] = useState(17); // reading text size in px (original and translation)
   const [tab, setTab] = useState<Tab>('tr');
   const [query, setQuery] = useState('');
   const [auto, setAuto] = useState(false);
@@ -105,6 +107,8 @@ export default function Reader() {
     const l = localStorage.getItem('layout');
     if (l && l in LAYOUTS) setLay(l as Lay);
     try { setWidths(JSON.parse(localStorage.getItem('columnWidths') ?? '{}')); } catch { /* none saved */ }
+    const f = Number(localStorage.getItem('fontSize'));
+    if (f >= FS_MIN && f <= FS_MAX) setFs(f);
   }, [id]);
   const stopRef = useRef(false);
   const [bulk, setBulk] = useState(false);
@@ -121,7 +125,7 @@ export default function Reader() {
   const bookRef = useRef<Book | null>(null);
   const [sel, setSel] = useState('');
   const [explain, setExplain] = useState<{ src: string; text: string } | null>(null);
-  const [scale, setScale] = useState(0);
+  const [sheet, setSheet] = useState<{ w: number; h: number } | null>(null); // the drawn page's size in PDF units
   const [noFile, setNoFile] = useState(false); // a book brought by a backup file, before its PDF is added
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const imgWrapRef = useRef<HTMLDivElement>(null);
@@ -239,14 +243,15 @@ export default function Reader() {
   }, [pdf, page, book]);
 
   // A formula picked in the text is pointed out on the page image once it is drawn.
-  useEffect(() => { if (spot !== null) spotRef.current?.scrollIntoView({ block: 'center', behavior: 'smooth' }); }, [lay, spot, scale]);
+  useEffect(() => { if (spot !== null) spotRef.current?.scrollIntoView({ block: 'center', behavior: 'smooth' }); }, [lay, spot, sheet]);
 
-  // Draw the page image when shown (the canvas is there only then).
+  // Draw the page image when shown (the canvas is there only then). It fills its column (CSS) and follows a dragged column
+  // at once; drawn again sharp when the drag ends. shortcut: drawn for at most 1400 CSS px (memory), a wider column stretches it.
   useEffect(() => {
     if (!pdf || !canvasRef.current || !imgWrapRef.current) return;
-    const width = Math.min(imgWrapRef.current.parentElement!.clientWidth, 900);
+    const width = Math.min(imgWrapRef.current.clientWidth, 1400);
     if (!width) return; // hidden behind a tool on a phone: drawn when reading again
-    import('@/lib/pdf').then(({ renderPage }) => renderPage(pdf, page, canvasRef.current!, width)).then((s) => { if (s) setScale(s); });
+    import('@/lib/pdf').then(({ renderPage }) => renderPage(pdf, page, canvasRef.current!, width)).then((s) => { if (s) setSheet(s); });
   }, [lay, pdf, page, tab === 'tr', resized]);
 
   // Keyboard paging.
@@ -612,7 +617,7 @@ export default function Reader() {
   const aligned = reading && textView && cols.includes('ko') && ko.length > 0 && ko.length === paras.length;
   const rows = aligned ? { gridRow: `2 / span ${lead + paras.length}` } : undefined;
   // Beside aligned paragraphs the page image also reaches into a last flexible row, so its height never spreads them apart.
-  const readerStyle = { gridTemplateColumns: fr.map((f) => `minmax(0, ${f}fr)`).join(' '), ...(aligned && showImg ? { gridTemplateRows: `auto repeat(${lead + paras.length}, auto) 1fr` } : {}) };
+  const readerStyle = { '--fs': `${fs}px`, gridTemplateColumns: fr.map((f) => `minmax(0, ${f}fr)`).join(' '), ...(aligned && showImg ? { gridTemplateRows: `auto repeat(${lead + paras.length}, auto) 1fr` } : {}) } as CSSProperties;
   const order = (n: number) => ({ '--o': n }) as CSSProperties; // phone: original and translation paragraphs take turns
   const kind = pageKind(cur.text);
   const span = Math.abs(trRange.to - trRange.from) + 1;
@@ -627,8 +632,11 @@ export default function Reader() {
   // phone: a paragraph that is only the same picture in both columns would show twice in a row
   const twin = (i: number) => aligned && !!koPieces?.[i].every((x) => typeof x === 'number') && koPieces[i].join() === srcPieces?.[i].join();
   const koPics = pics(koPieces), lost = tr ? [...pics(srcPieces)].filter((k) => !koPics.has(k)).length : 0; // shown in the original only
+  const pct = (v: number) => `${v * 100}%`; // a box on the page image, in shares of the page so it follows the image's size
+  const onSheet = (r: number[]) => (sheet ? { left: pct(r[0] / sheet.w), top: pct(r[1] / sheet.h), width: pct((r[2] - r[0]) / sheet.w), height: pct((r[3] - r[1]) / sheet.h) } : {});
+  const setFont = (n: number) => { const v = Math.min(FS_MAX, Math.max(FS_MIN, n)); setFs(v); localStorage.setItem('fontSize', String(v)); };
   const formula = (x: string | number, k: number, text: (t: string) => ReactNode) =>
-    typeof x === 'number' ? <FormulaImg key={k} pdf={pdf!} page={page} f={fm!.formulas[x]} scale={fm!.scale} onLocate={() => locate(x)} /> : <Fragment key={k}>{text(x)}</Fragment>;
+    typeof x === 'number' ? <FormulaImg key={k} pdf={pdf!} page={page} f={fm!.formulas[x]} scale={(fm!.scale * fs) / 17} onLocate={() => locate(x)} /> : <Fragment key={k}>{text(x)}</Fragment>;
   const tabs: [Tab, string][] = [['tr', '원서·해석'], ['sum', '요약'], ['ask', '질문'], ['quiz', '퀴즈'], ['find', '찾기'], ['notes', `메모 ${notes.length + words.length || ''}`.trim()],
     ['cite', '인용·관련 논문'], ['glossary', `용어집 ${glossary ? parseGlossary(glossary).length : ''}`.trim()], ['hidden', `숨은 글자 ${allHidden.length}`]];
 
@@ -638,22 +646,6 @@ export default function Reader() {
         <div className="row">
           <Link href="/">← 서재</Link>
           <span className="title" title={book.title}>{book.title}</span>
-          <span className="row" style={{ marginLeft: 'auto' }}>
-            <button onClick={() => go(page - 1)} disabled={page <= 1} aria-label="이전 장">◀</button>
-            <form className="row" onSubmit={(e) => { e.preventDefault(); go(Number(jump)); }} title="첨부한 파일에서 몇 번째 장인지(첫 장부터 센 번호)">
-              <span className="muted">파일</span>
-              <input type="number" min={1} max={book.pageCount} value={jump} onChange={(e) => setJump(e.target.value)} aria-label="파일 장 번호로 이동" />
-              <span className="muted">/ {book.pageCount}장</span>
-            </form>
-            <button onClick={() => go(page + 1)} disabled={page >= book.pageCount} aria-label="다음 장">▶</button>
-            {hasPrinted && (
-              <form className="row" onSubmit={(e) => { e.preventDefault(); if (Number(bookJump) > 0) toPrinted(Number(bookJump)); }} title="책에 인쇄된 쪽 번호">
-                <span className="muted">책</span>
-                <input type="number" min={1} value={bookJump} placeholder="–" onChange={(e) => setBookJump(e.target.value)} aria-label="책 쪽 번호로 이동" />
-                <span className="muted">쪽{printed[page - 1]?.step === 2 && `(~${printed[page - 1]!.n + 1})`}</span>
-              </form>
-            )}
-          </span>
         </div>
         {(busy || err) && (
           <div className="row status">
@@ -663,6 +655,24 @@ export default function Reader() {
           </div>
         )}
       </header>
+
+      {/* Page buttons float at the bottom right; dragging the page sideways turns it too. */}
+      <nav className="pager row" aria-label="장 이동">
+        <button onClick={() => go(page - 1)} disabled={page <= 1} aria-label="이전 장">◀</button>
+        <form className="row" onSubmit={(e) => { e.preventDefault(); go(Number(jump)); }} title="첨부한 파일에서 몇 번째 장인지(첫 장부터 센 번호)">
+          <span className="muted">파일</span>
+          <input type="number" min={1} max={book.pageCount} value={jump} onChange={(e) => setJump(e.target.value)} aria-label="파일 장 번호로 이동" />
+          <span className="muted">/ {book.pageCount}장</span>
+        </form>
+        <button onClick={() => go(page + 1)} disabled={page >= book.pageCount} aria-label="다음 장">▶</button>
+        {hasPrinted && (
+          <form className="row" onSubmit={(e) => { e.preventDefault(); if (Number(bookJump) > 0) toPrinted(Number(bookJump)); }} title="책에 인쇄된 쪽 번호">
+            <span className="muted">책</span>
+            <input type="number" min={1} value={bookJump} placeholder="–" onChange={(e) => setBookJump(e.target.value)} aria-label="책 쪽 번호로 이동" />
+            <span className="muted">쪽{printed[page - 1]?.step === 2 && `(~${printed[page - 1]!.n + 1})`}</span>
+          </form>
+        )}
+      </nav>
 
       {jumpNote?.page === page && <p className="ocrbar" role="status">{jumpNote.text}</p>}
       {ocr && (
@@ -704,6 +714,11 @@ export default function Reader() {
               ))}
             </div>
           )}
+          <div className="tabs slim layout size" role="group" aria-label="글자 크기">
+            <button onClick={() => setFont(fs - 1)} disabled={fs <= FS_MIN} aria-label="글자 작게" title="원서·해석 글자 작게">가−</button>
+            <span className="muted" aria-live="polite">{fs}</span>
+            <button onClick={() => setFont(fs + 1)} disabled={fs >= FS_MAX} aria-label="글자 크게" title="원서·해석 글자 크게">가+</button>
+          </div>
         </div>
 
         <div className={`reader${aligned ? ' aligned' : ''}${colKey === 'ko' ? ' narrow' : ''}`} data-mode={reading ? 'read' : 'tool'} style={readerStyle}
@@ -725,13 +740,11 @@ export default function Reader() {
             <div className="page-col" style={{ ...colOf('img'), ...(aligned ? { gridRow: `2 / span ${lead + paras.length + 1}` } : {}) }}>
               <div ref={imgWrapRef} className="page-img">
                 <canvas ref={canvasRef} aria-label={`${at(page)} 원본`} />
-                {scale > 0 && cur.hidden.map((h, i) => (
-                  <div key={i} className="hidden-box" title={`숨은 글자: ${h.text}`}
-                    style={{ left: h.rect[0] * scale, top: h.rect[1] * scale, width: Math.max(8, (h.rect[2] - h.rect[0]) * scale), height: Math.max(8, (h.rect[3] - h.rect[1]) * scale) }} />
+                {sheet && cur.hidden.map((h, i) => (
+                  <div key={i} className="hidden-box" title={`숨은 글자: ${h.text}`} style={{ ...onSheet(h.rect), minWidth: 8, minHeight: 8 }} />
                 ))}
-                {scale > 0 && fm?.formulas.map((f, i) => (
-                  <div key={`f${i}`} ref={i === spot ? spotRef : undefined} className={`formula-box${i === spot ? ' on' : ''}`} title="수식으로 읽은 곳"
-                    style={{ left: f.rect[0] * scale, top: f.rect[1] * scale, width: (f.rect[2] - f.rect[0]) * scale, height: (f.rect[3] - f.rect[1]) * scale }} />
+                {sheet && fm?.formulas.map((f, i) => (
+                  <div key={`f${i}`} ref={i === spot ? spotRef : undefined} className={`formula-box${i === spot ? ' on' : ''}`} title="수식으로 읽은 곳" style={onSheet(f.rect)} />
                 ))}
               </div>
               {fm && <p className="muted">파란 점선 상자가 수식으로 읽은 곳입니다. 글자와 해석에서는 이 부분을 이 쪽 그림 그대로 보여 줍니다.</p>}
