@@ -49,16 +49,22 @@ mark { background: var(--mark); color: inherit; }
 .tabs.slim button { padding: 3px 10px; font-size: 14px; }
 button.slim { padding: 3px 10px; font-size: 14px; }
 .toolrow { margin-bottom: 8px; }
+.toolline { display: flex; flex-wrap: wrap; align-items: center; column-gap: 12px; }
+.toolline .toolrow { min-width: 0; max-width: 100%; }
+.layout { margin: 0 0 8px; align-items: center; }
 .toolrow [role=tab]:first-child { margin-right: 6px; font-weight: 600; }
-/* original on the left, translation on the right; paragraph i of each shares a row */
-.reader { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); column-gap: 32px; align-items: start; }
-.col-head { grid-row: 1; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; min-height: 30px; padding-bottom: 4px; margin-bottom: 12px; border-bottom: 2px solid var(--line); font-size: 14px; }
+/* columns chosen in '보기' (page image, original text, translation; grid-column set inline); paragraph i of text and translation share a row */
+.reader { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); column-gap: 32px; align-items: start; }
+.reader.narrow { max-width: 46em; margin: 0 auto; } /* translation only: lines a reader can follow */
+/* the line between two columns, over the title and text rows (its grid area); drag it (or ←→ when focused) to share the width differently */
+.split { position: absolute; grid-column: 1 / -1; top: 0; bottom: 0; width: 16px; transform: translateX(-50%); cursor: col-resize; touch-action: none; z-index: 1; }
+.split::after { content: ''; position: absolute; top: 0; bottom: 0; left: 7px; width: 1px; background: var(--line); }
+.split:hover::after, .split:focus-visible::after { left: 6px; width: 3px; background: var(--accent); }
+.split:focus-visible { outline: none; }
+.col-head { grid-row: 1; align-self: stretch; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; min-height: 30px; padding-bottom: 4px; margin-bottom: 12px; border-bottom: 2px solid var(--line); font-size: 14px; }
 .col-head .tabs { margin: 0 0 0 auto; }
 .col-head p { flex-basis: 100%; margin: 0; }
-.col-head.src, .original, .page-col { grid-column: 1; }
-.col-head.ko, .translation { grid-column: 2; }
 .original, .page-col, .translation { grid-row: 2; min-width: 0; }
-.reader.solo .col-head.src, .reader.solo .original, .reader.solo .page-col { grid-column: 1 / -1; }
 .reader.aligned .original, .reader.aligned .translation { display: grid; grid-template-rows: subgrid; }
 .after { grid-column: 1 / -1; }
 /* drag sideways on blank space (a finger anywhere) to turn the page */
@@ -81,7 +87,6 @@ button.formula .tag { position: absolute; top: -9px; right: -4px; padding: 0 4px
 .reader[data-mode=tool] .after { grid-column: 1; grid-row: 3; }
 .original p { margin: 0 0 1em; font-family: Georgia, 'Times New Roman', serif; font-size: 17px; line-height: 1.75; }
 .translation p { margin: 0 0 1em; font-size: 17px; line-height: 1.75; }
-.translation:not(.empty) { border-left: 1px solid var(--line); padding-left: 20px; margin-left: -21px; }
 .translation.empty { border: 1px dashed var(--line); border-radius: 12px; padding: 20px; text-align: center; }
 .translation.empty button { font-size: 17px; padding: 10px 20px; }
 .translation.empty p { margin: 12px 0 0; }
@@ -115,11 +120,16 @@ blockquote { margin: 0; padding-left: 12px; border-left: 3px solid var(--hl); fo
   /* a phone: one column. The translation comes first; aligned paragraphs take turns (original small and grey). */
   .reader { display: flex; flex-direction: column; align-items: stretch; }
   .col-head.ko, .translation { order: 1; }
-  .col-head.src, .original, .page-col { order: 2; }
-  .after { order: 3; }
-  .col-head.src { margin-top: 16px; }
-  .translation:not(.empty) { border: 0; padding: 0; margin: 0; }
+  .col-head.src, .original { order: 2; }
+  .col-head.img, .page-col { order: 3; }
+  .after { order: 4; }
+  .col-head.src, .col-head.img { margin-top: 16px; }
+  .split { display: none; }
+  .layout { flex-wrap: nowrap; overflow-x: auto; padding-bottom: 2px; }
+  .layout > * { flex: none; white-space: nowrap; }
   .reader.aligned .col-head { order: 0; margin-top: 0; }
+  .reader.aligned .col-head.img { order: 99997; margin-top: 16px; }
+  .reader.aligned .page-col { order: 99998; }
   .reader.aligned .original, .reader.aligned .translation { display: contents; }
   .reader.aligned .original > *, .reader.aligned .translation > * { order: var(--o); }
   .reader.aligned .original > p { margin-bottom: 4px; color: var(--muted); font-size: 15px; line-height: 1.55; }

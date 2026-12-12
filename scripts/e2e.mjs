@@ -187,6 +187,40 @@ try {
     assert.ok(Math.abs(src.y - ko.y) < 2 && ko.x > src.x + src.width, `paragraph ${i + 1} and its translation side by side`);
   }
 
+  // Ways to read: page image, text and translation side by side, or the translation alone. A dragged column width is kept.
+  const layoutBtn = (name, pg = page) => pg.getByRole('group', { name: '보기 방식' }).getByRole('button', { name, exact: true });
+  assert.equal(await layoutBtn('글자 | 해석').getAttribute('aria-pressed'), 'true', 'text and translation by default');
+  await layoutBtn('원본 쪽 | 글자 | 해석').click();
+  await page.locator('.page-img canvas').waitFor();
+  const [img3, src3, ko3] = await Promise.all(['.page-col', '.original', '.translation'].map((c) => page.locator(c).boundingBox()));
+  assert.ok(img3.x + img3.width <= src3.x && src3.x + src3.width <= ko3.x, 'page image, text and translation from left to right');
+  for (const i of [0, 1]) {
+    const [a, b] = await Promise.all([page.locator('.original p').nth(i).boundingBox(), page.locator('.translation p').nth(i).boundingBox()]);
+    assert.ok(Math.abs(a.y - b.y) < 2, `paragraph ${i + 1} still beside its translation next to the page image`);
+  }
+  const split = page.locator('.split').nth(1), sb = await split.boundingBox();
+  await page.mouse.move(sb.x + sb.width / 2, sb.y + 60);
+  await page.mouse.down(); await page.mouse.move(sb.x + sb.width / 2 + 120, sb.y + 60, { steps: 5 }); await page.mouse.up();
+  assert.ok((await page.locator('.original').boundingBox()).width > src3.width + 80, 'dragging the line widens the text column');
+  await split.focus();
+  const at0 = Number(await split.getAttribute('aria-valuenow'));
+  await page.keyboard.press('ArrowLeft');
+  assert.equal(Number(await split.getAttribute('aria-valuenow')), at0 - 2, 'arrow keys move the line too');
+  assert.equal(await page.getByLabel('파일 장 번호로 이동').inputValue(), '1', 'resizing does not turn the page');
+  const srcW = (await page.locator('.original').boundingBox()).width;
+  await page.reload();
+  await page.locator('.page-img canvas').waitFor();
+  assert.equal(await layoutBtn('원본 쪽 | 글자 | 해석').getAttribute('aria-pressed'), 'true', 'the choice is kept');
+  assert.ok(Math.abs((await page.locator('.original').boundingBox()).width - srcW) < 2, 'and so are the widths');
+  await page.waitForFunction(() => document.querySelector('.page-img canvas').style.width); // drawn
+  if (shots) await page.screenshot({ path: join(shots, '2b-three-columns.png') });
+  await layoutBtn('해석만').click();
+  await page.locator('.translation').getByText('세포는 생명의 기본 단위입니다.').waitFor();
+  assert.equal(await page.locator('.original, .page-col').count(), 0, 'translation only');
+  if (shots) await page.screenshot({ path: join(shots, '2c-translation-only.png') });
+  await layoutBtn('글자 | 해석').click();
+  await page.locator('.reader.aligned').waitFor();
+
   // Turning the page by dragging sideways on blank space; a mouse drag over text still selects it.
   const pageNo = () => page.getByLabel('파일 장 번호로 이동').inputValue();
   const mouseDrag = async (x, y, dx) => { await page.mouse.move(x, y); await page.mouse.down(); await page.mouse.move(x + dx / 2, y, { steps: 4 }); await page.mouse.move(x + dx, y, { steps: 4 }); await page.mouse.up();
@@ -195,11 +229,11 @@ try {
   await mouseDrag(p0.x + 5, p0.y + 10, 200);
   assert.equal(await pageNo(), '1', 'dragging over text selects it instead');
   assert.ok((await page.evaluate(() => getSelection().toString())).length > 5);
-  const rd = await page.locator('.reader').boundingBox();
-  await mouseDrag(rd.x + rd.width / 2, p0.y + 10, -200); // the gap between the columns
+  const head = await page.locator('.col-head.ko').boundingBox(), bx = head.x + head.width - 30, by = head.y + head.height / 2;
+  await mouseDrag(bx, by, -200); // blank space beside the column title
   await page.locator('.original').getByText('Photosynthesis turns light').waitFor();
   assert.equal(await pageNo(), '2');
-  await mouseDrag(rd.x + rd.width / 2, p0.y + 10, 200);
+  await mouseDrag(bx, by, 200);
   await page.locator('.original').getByText('Cells are the basic unit of life.').waitFor();
   await page.getByRole('tab', { name: '해석' }).click(); // dismisses the selection bar
 
@@ -425,9 +459,10 @@ try {
   const hwpText = await page.locator('.original').innerText();
   assert.ok(!hwpText.includes('칠득이') && !hwpText.includes('팔푼이'), 'hidden 한글 text kept out of the reading text');
   assert.match(await page.locator('.hidden-list').innerText(), /칠득이[\s\S]*배경과 같은 색[\s\S]*팔푼이[\s\S]*작은/);
-  assert.equal(await page.getByRole('button', { name: '원본 쪽 보기' }).count(), 0, 'no page image for 한글 files');
+  assert.equal(await page.getByRole('button', { name: /원본 쪽/ }).count(), 0, 'no page image for 한글 files');
   await page.getByRole('tab', { name: '해석' }).click(); // opened from search, so the 찾기 tab was showing
   await page.getByText('한국어 쪽이라 해석이 필요 없습니다.').waitFor();
+  assert.deepEqual(await page.getByRole('group', { name: '보기 방식' }).getByRole('button').allInnerTexts(), ['글자 | 해석', '해석만'], 'no page image to choose for 한글 files');
   assert.equal(await page.getByRole('button', { name: /장 해석하기/ }).count(), 0, 'no translate button on a Korean page');
   if (shots) await page.screenshot({ path: join(shots, '6-hwpx.png') });
   // Korean question words reach the ranker: the excerpt sent to the AI is this page.
@@ -521,9 +556,9 @@ try {
   if (shots) await page.screenshot({ path: join(shots, '7b-formula.png') });
   await page.locator('.translation button.formula').click();
   await page.locator('.formula-box.on').waitFor();
-  assert.equal(await page.getByRole('button', { name: '원본 쪽 보기' }).getAttribute('aria-selected'), 'true', 'the page image opens');
+  assert.equal(await layoutBtn('원본 쪽 | 해석').getAttribute('aria-pressed'), 'true', 'the page image opens');
   if (shots) await page.screenshot({ path: join(shots, '7c-formula-on-page.png') });
-  await page.getByRole('button', { name: '글자로 보기' }).click();
+  await layoutBtn('글자 | 해석').click();
   // A translation saved before markers, whose formula the AI rewrote: the reader says so, and translating again fixes it.
   await page.evaluate(async () => {
     const db = await new Promise((ok) => { const q = indexedDB.open('wonseo-reader', 1); q.onsuccess = () => ok(q.result); });
@@ -598,7 +633,7 @@ try {
   await p2.getByText('세포는 생명의 기본 단위입니다.').first().waitFor();
   await p2.locator('.original mark.hl').waitFor();
   await p2.getByText('백업에서 가져온 책이라 원본 PDF가 이 기기에 없습니다').waitFor();
-  assert.equal(await p2.getByRole('button', { name: '원본 쪽 보기' }).count(), 0);
+  assert.equal(await p2.getByRole('button', { name: /원본 쪽/ }).count(), 0, 'no page image without the PDF');
   await p2.getByRole('tab', { name: '메모' }).click();
   assert.equal(await p2.getByLabel('1장 메모').inputValue(), '세포의 발전소');
   await p2.getByRole('link', { name: '← 서재' }).click();
@@ -609,7 +644,7 @@ try {
   await p2.getByText('백업에서 가져온 책에 이 파일을 붙였습니다').waitFor({ timeout: 30000 });
   assert.equal(await bioCard.getByText(/원본 PDF 없음/).count(), 0);
   await p2.getByRole('link', { name: '그 책 열기' }).click();
-  await p2.getByRole('button', { name: '원본 쪽 보기' }).click();
+  await layoutBtn('원본 쪽 | 해석', p2).click();
   await p2.locator('.page-img canvas').waitFor();
   assert.equal(otherAi.length, 0, 'the other device sent nothing to the AI');
   if (shots) await p2.screenshot({ path: join(shots, '5c-other-device.png') });

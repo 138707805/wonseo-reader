@@ -41,6 +41,17 @@ async function pageFormulas(pdf: Pdf | null, pg: Page | undefined, n: number) {
  * A display formula cut from the page image: its text from the PDF is often wrong (flattened fractions, unmapped symbols).
  * Marked '원본' so it is not taken for the AI's work; a click shows where it is on the page.
  */
+type Lay = 'text' | 'image' | 'all' | 'ko';
+type Col = 'img' | 'src' | 'ko' | 'tool';
+/** Ways to lay out the reading view, columns left to right. */
+const LAYOUTS: Record<Lay, { cols: Col[]; label: string; title: string }> = {
+  text: { cols: ['src', 'ko'], label: '글자 | 해석', title: '원서에서 읽어 낸 글자와 해석을 나란히(문단끼리 줄 맞춤)' },
+  image: { cols: ['img', 'ko'], label: '원본 쪽 | 해석', title: 'PDF 원본 쪽 그림과 해석을 나란히' },
+  all: { cols: ['img', 'src', 'ko'], label: '원본 쪽 | 글자 | 해석', title: '원본 쪽 그림, 원서 글자, 해석을 한 번에' },
+  ko: { cols: ['ko'], label: '해석만', title: '해석만 읽기 좋은 폭으로' },
+};
+const GAP = 32, MIN_COL = 0.15; // px between columns (.reader column-gap); narrowest column, as a share of the width
+
 function FormulaImg({ pdf, page, f, scale, onLocate }: { pdf: Pdf; page: number; f: Formula; scale: number; onLocate: () => void }) {
   const ref = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
@@ -65,7 +76,9 @@ export default function Reader() {
   const [jump, setJump] = useState('1');
   const [bookJump, setBookJump] = useState('');
   const [jumpNote, setJumpNote] = useState<{ page: number; text: string } | null>(null);
-  const [view, setView] = useState<'text' | 'image'>('text');
+  const [lay, setLay] = useState<Lay>('text'); // the saved choice; a tool or a formula click may switch it for now
+  const [widths, setWidths] = useState<Record<string, number[]>>({}); // column shares per set of columns, e.g. 'img src ko'
+  const [resized, setResized] = useState(0); // redraws the page image at its new width
   const [tab, setTab] = useState<Tab>('tr');
   const [query, setQuery] = useState('');
   const [auto, setAuto] = useState(false);
@@ -89,6 +102,9 @@ export default function Reader() {
     get<Note[]>('cache', `${id}:notes`).then((n) => setNotes(n ?? []));
     get<Word[]>('cache', `${id}:vocab`).then((w) => setWords(w ?? []));
     setCiteStyle((localStorage.getItem('citeStyle') as Style) || 'apa');
+    const l = localStorage.getItem('layout');
+    if (l && l in LAYOUTS) setLay(l as Lay);
+    try { setWidths(JSON.parse(localStorage.getItem('columnWidths') ?? '{}')); } catch { /* none saved */ }
   }, [id]);
   const stopRef = useRef(false);
   const [bulk, setBulk] = useState(false);
@@ -223,20 +239,20 @@ export default function Reader() {
   }, [pdf, page, book]);
 
   // A formula picked in the text is pointed out on the page image once it is drawn.
-  useEffect(() => { if (view === 'image' && spot !== null) spotRef.current?.scrollIntoView({ block: 'center', behavior: 'smooth' }); }, [view, spot, scale]);
+  useEffect(() => { if (spot !== null) spotRef.current?.scrollIntoView({ block: 'center', behavior: 'smooth' }); }, [lay, spot, scale]);
 
-  // Draw the page image when shown.
+  // Draw the page image when shown (the canvas is there only then).
   useEffect(() => {
-    if (view !== 'image' || !pdf || !canvasRef.current || !imgWrapRef.current) return;
+    if (!pdf || !canvasRef.current || !imgWrapRef.current) return;
     const width = Math.min(imgWrapRef.current.parentElement!.clientWidth, 900);
     if (!width) return; // hidden behind a tool on a phone: drawn when reading again
     import('@/lib/pdf').then(({ renderPage }) => renderPage(pdf, page, canvasRef.current!, width)).then((s) => { if (s) setScale(s); });
-  }, [view, pdf, page, tab === 'tr']);
+  }, [lay, pdf, page, tab === 'tr', resized]);
 
   // Keyboard paging.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.target as HTMLElement).closest('input, textarea, select')) return;
+      if ((e.target as HTMLElement).closest('input, textarea, select, .split')) return;
       if (e.key === 'ArrowRight') go(page + 1);
       if (e.key === 'ArrowLeft') go(page - 1);
     };
@@ -506,7 +522,7 @@ export default function Reader() {
    */
   function swipeStart(e: PointerEvent<HTMLDivElement>) {
     const t = e.target as HTMLElement;
-    if (!e.isPrimary || e.button !== 0 || t.closest('input, textarea, select, button, a, summary, .tool')) return;
+    if (!e.isPrimary || e.button !== 0 || t.closest('input, textarea, select, button, a, summary, .tool, .split')) return;
     if (e.pointerType === 'mouse' && t.closest('p, li')) return;
     swipe.current = { x: e.clientX, y: e.clientY, sel: getSelection()?.toString() ?? '' };
     try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* a pointer that already ended */ }
@@ -528,14 +544,15 @@ export default function Reader() {
   /** Point out formula k on the page image (the reader checks the picture against the page). */
   function locate(k: number) {
     setSpot(k);
-    setView('image');
+    if (!LAYOUTS[lay].cols.includes('img') || tab !== 'tr') setLay('image');
     if (matchMedia('(max-width: 800px)').matches) setTab('tr');
   }
 
   /** Show a page from a tool. A phone has room for one of them, so it goes back to reading. */
   function openPage(p: number, v?: 'text' | 'image') {
     go(p);
-    if (v) setView(v);
+    if (v === 'image') setLay('image');
+    else if (v === 'text' && lay === 'image') setLay('text');
     if (matchMedia('(max-width: 800px)').matches) setTab('tr');
   }
 
@@ -552,13 +569,50 @@ export default function Reader() {
   const allHidden = book.pages.flatMap((p, i) => p.hidden.map((h) => ({ ...h, page: i + 1 })));
 
   const reading = tab === 'tr';
-  const textView = view === 'text' || hwp || noFile;
+  const canImg = !hwp && !noFile;
+  const solo = reading && korean; // a Korean page needs no translation column
+  // Columns left to right. A tool takes the right side, next to the original as text or as the page image.
+  let cols: Col[] = reading ? LAYOUTS[lay].cols : [lay === 'image' ? 'img' : 'src', 'tool'];
+  if (!canImg) cols = cols.map((c) => (c === 'img' ? 'src' : c)).filter((c, i, a) => a.indexOf(c) === i);
+  if (solo) cols = cols.filter((c) => c !== 'ko');
+  if (!cols.length) cols = ['src'];
+  const textView = cols.includes('src'), showImg = cols.includes('img');
+  const colOf = (c: Col) => ({ gridColumn: cols.indexOf(c) + 1 });
+  const colKey = cols.join(' '), saved = widths[colKey];
+  const fr = saved?.length === cols.length ? saved : cols.map(() => 1 / cols.length);
+  const upTo = (k: number) => fr.slice(0, k + 1).reduce((a, b) => a + b, 0); // share of columns 0..k
+  /** Put the edge after column k at share F of the width; only columns k and k+1 change. save: the drag ended. */
+  const resize = (k: number, F: number, save: boolean) => {
+    const lo = upTo(k) - fr[k], hi = upTo(k + 1), x = Math.min(hi - MIN_COL, Math.max(lo + MIN_COL, F));
+    const next = { ...widths, [colKey]: fr.map((f, i) => (i === k ? x - lo : i === k + 1 ? hi - x : f)) };
+    setWidths(next);
+    if (save) { localStorage.setItem('columnWidths', JSON.stringify(next)); setResized((n) => n + 1); }
+  };
+  const startResize = (e: PointerEvent<HTMLDivElement>, k: number) => {
+    const el = e.currentTarget, box = el.parentElement!.getBoundingClientRect();
+    const share = (ev: globalThis.PointerEvent) => (ev.clientX - box.left - k * GAP - GAP / 2) / (box.width - (cols.length - 1) * GAP);
+    const move = (ev: globalThis.PointerEvent) => resize(k, share(ev), false);
+    const stop = (ev: globalThis.PointerEvent) => {
+      el.removeEventListener('pointermove', move); el.removeEventListener('pointerup', stop); el.removeEventListener('pointercancel', stop);
+      if (ev.type === 'pointerup') resize(k, share(ev), true);
+    };
+    el.setPointerCapture(e.pointerId);
+    el.addEventListener('pointermove', move); el.addEventListener('pointerup', stop); el.addEventListener('pointercancel', stop);
+  };
+  // In a tool the original stays on the left, as text or as the page image.
+  const viewToggle = !reading && canImg && (
+    <div className="tabs slim">
+      <button aria-selected={!showImg} onClick={() => setLay('text')}>글자로 보기</button>
+      <button aria-selected={showImg} onClick={() => setLay('image')}>원본 쪽 보기</button>
+    </div>
+  );
   const ko = tr ? tr.split(/\n{2,}/) : [];
   const lead = cur.ocr && paras.length > 0 ? 1 : 0; // the scan note above the paragraphs takes a row too
   // Paragraph i of the original and of the translation share a row, so each sits beside its own translation.
-  const aligned = reading && textView && ko.length > 0 && ko.length === paras.length;
-  const solo = reading && korean; // a Korean page needs no translation column
+  const aligned = reading && textView && cols.includes('ko') && ko.length > 0 && ko.length === paras.length;
   const rows = aligned ? { gridRow: `2 / span ${lead + paras.length}` } : undefined;
+  // Beside aligned paragraphs the page image also reaches into a last flexible row, so its height never spreads them apart.
+  const readerStyle = { gridTemplateColumns: fr.map((f) => `minmax(0, ${f}fr)`).join(' '), ...(aligned && showImg ? { gridTemplateRows: `auto repeat(${lead + paras.length}, auto) 1fr` } : {}) };
   const order = (n: number) => ({ '--o': n }) as CSSProperties; // phone: original and translation paragraphs take turns
   const kind = pageKind(cur.text);
   const span = Math.abs(trRange.to - trRange.from) + 1;
@@ -638,36 +692,37 @@ export default function Reader() {
           {skipped && <p className="muted" role="status">{skipped}</p>}
         </section>
 
-        <div className="tabs slim toolrow" role="tablist" aria-label="보기와 도구">
-          {tabs.map(([t, label]) => <button key={t} role="tab" aria-selected={tab === t} onClick={() => { setTab(t); setSel(''); }}>{label}</button>)}
+        <div className="toolline">
+          <div className="tabs slim toolrow" role="tablist" aria-label="보기와 도구">
+            {tabs.map(([t, label]) => <button key={t} role="tab" aria-selected={tab === t} onClick={() => { setTab(t); setSel(''); }}>{label}</button>)}
+          </div>
+          {reading && (
+            <div className="tabs slim layout" role="group" aria-label="보기 방식">
+              <span className="muted" aria-hidden="true">보기</span>
+              {(Object.keys(LAYOUTS) as Lay[]).filter((v) => canImg || v === 'text' || v === 'ko').map((v) => (
+                <button key={v} aria-pressed={lay === v} title={LAYOUTS[v].title} onClick={() => { setLay(v); localStorage.setItem('layout', v); }}>{LAYOUTS[v].label}</button>
+              ))}
+            </div>
+          )}
         </div>
 
-        <div className={`reader${aligned ? ' aligned' : ''}${solo ? ' solo' : ''}`} data-mode={reading ? 'read' : 'tool'}
+        <div className={`reader${aligned ? ' aligned' : ''}${colKey === 'ko' ? ' narrow' : ''}`} data-mode={reading ? 'read' : 'tool'} style={readerStyle}
           onPointerDown={swipeStart} onPointerMove={swipeMove} onPointerUp={swipeEnd} onPointerCancel={swipeEnd}
           onMouseDown={(e) => { if (swipe.current) e.preventDefault(); }}>
-          <div className="col-head src">
-            <strong>원서</strong>
-            {noFile ? (
-              <p className="muted">백업에서 가져온 책이라 원본 PDF가 이 기기에 없습니다. 글자·해석·메모는 그대로 쓸 수 있고, 서재에 같은 PDF 파일을 넣으면 원본 쪽 보기도 됩니다.</p>
-            ) : hwp ? (
-              <p className="muted">한글 문서는 글자로만 보여 줍니다. 쪽 나눔은 한글에 마지막으로 저장된 배치를 따르므로 한글 화면과 조금 다를 수 있습니다.</p>
-            ) : (
-              <div className="tabs slim">
-                <button aria-selected={view === 'text'} onClick={() => setView('text')}>글자로 보기</button>
-                <button aria-selected={view === 'image'} onClick={() => setView('image')}>원본 쪽 보기</button>
-              </div>
-            )}
-            {solo && <p className="muted">한국어 쪽이라 해석이 필요 없습니다.</p>}
-          </div>
-          {textView ? (
-            <div ref={textRef} className="original" lang={korean ? 'ko' : 'en'} style={rows}>
-              {lead > 0 && <p className="muted" lang="ko" style={order(1)}>스캔한 쪽이라 그림에서 읽은 글자입니다. 틀린 글자가 있을 수 있으니 중요한 곳은 &lsquo;원본 쪽 보기&rsquo;로 확인하세요.</p>}
-              {paras.length ? paras.map((p, i) => <p key={i} className={twin(i) ? 'twin' : undefined} style={order(2 * i + 2)}>{(srcPieces?.[i] ?? [p]).map((x, k) => formula(x, k, (t) => <Highlight text={t} q={query} marks={marks} />))}</p>) : (
-                <p className="muted" lang="ko">{hwp ? '이 쪽에는 글자가 없습니다(그림·도형만 있을 수 있음).' : ocr && !cur.ocr ? '스캔한 쪽입니다. 글자를 읽는 중이니 잠시 기다려 주세요…' : <>이 쪽에서 글자를 찾지 못했습니다(그림만 있는 쪽일 수 있음). &lsquo;원본 쪽 보기&rsquo;로 확인하세요.</>}</p>
-              )}
+          {showImg && <div className="col-head img" style={colOf('img')}><strong>원본 쪽</strong>{viewToggle}</div>}
+          {textView && (
+            <div className="col-head src" style={colOf('src')}>
+              <strong>원서</strong>
+              {noFile ? (
+                <p className="muted">백업에서 가져온 책이라 원본 PDF가 이 기기에 없습니다. 글자·해석·메모는 그대로 쓸 수 있고, 서재에 같은 PDF 파일을 넣으면 원본 쪽 보기도 됩니다.</p>
+              ) : hwp ? (
+                <p className="muted">한글 문서는 글자로만 보여 줍니다. 쪽 나눔은 한글에 마지막으로 저장된 배치를 따르므로 한글 화면과 조금 다를 수 있습니다.</p>
+              ) : viewToggle}
+              {solo && <p className="muted">한국어 쪽이라 해석이 필요 없습니다.</p>}
             </div>
-          ) : (
-            <div className="page-col">
+          )}
+          {showImg && (
+            <div className="page-col" style={{ ...colOf('img'), ...(aligned ? { gridRow: `2 / span ${lead + paras.length + 1}` } : {}) }}>
               <div ref={imgWrapRef} className="page-img">
                 <canvas ref={canvasRef} aria-label={`${at(page)} 원본`} />
                 {scale > 0 && cur.hidden.map((h, i) => (
@@ -679,24 +734,32 @@ export default function Reader() {
                     style={{ left: f.rect[0] * scale, top: f.rect[1] * scale, width: (f.rect[2] - f.rect[0]) * scale, height: (f.rect[3] - f.rect[1]) * scale }} />
                 ))}
               </div>
-              {fm && <p className="muted">파란 점선 상자가 수식으로 읽은 곳입니다. &lsquo;글자로 보기&rsquo;와 해석에서는 이 부분을 이 쪽 그림 그대로 보여 줍니다.</p>}
+              {fm && <p className="muted">파란 점선 상자가 수식으로 읽은 곳입니다. 글자와 해석에서는 이 부분을 이 쪽 그림 그대로 보여 줍니다.</p>}
+            </div>
+          )}
+          {textView && (
+            <div ref={textRef} className="original" lang={korean ? 'ko' : 'en'} style={{ ...colOf('src'), ...rows }}>
+              {lead > 0 && <p className="muted" lang="ko" style={order(1)}>스캔한 쪽이라 그림에서 읽은 글자입니다. 틀린 글자가 있을 수 있으니 중요한 곳은 원본 쪽 그림으로 확인하세요(위 &lsquo;보기&rsquo;).</p>}
+              {paras.length ? paras.map((p, i) => <p key={i} className={twin(i) ? 'twin' : undefined} style={order(2 * i + 2)}>{(srcPieces?.[i] ?? [p]).map((x, k) => formula(x, k, (t) => <Highlight text={t} q={query} marks={marks} />))}</p>) : (
+                <p className="muted" lang="ko">{hwp ? '이 쪽에는 글자가 없습니다(그림·도형만 있을 수 있음).' : ocr && !cur.ocr ? '스캔한 쪽입니다. 글자를 읽는 중이니 잠시 기다려 주세요…' : <>이 쪽에서 글자를 찾지 못했습니다(그림만 있는 쪽일 수 있음). 원본 쪽 그림으로 확인하세요(위 &lsquo;보기&rsquo;).</>}</p>
+              )}
             </div>
           )}
 
-          {reading ? !solo && (
+          {reading ? cols.includes('ko') && (
             <>
-              <div className="col-head ko">
+              <div className="col-head ko" style={colOf('ko')}>
                 <strong>해석</strong>
                 {tr && <button className="slim" onClick={translate} disabled={!!busy}>다시 해석</button>}
                 {lost > 0 && <p className="note" role="status">수식 {lost}개는 해석문에 원본 그림으로 넣지 못해 AI가 쓴 글자로 보입니다. &lsquo;다시 해석&rsquo;을 누르면 원본 그림으로 맞춥니다.</p>}
               </div>
               {tr ? (
-                <div className="translation" lang="ko" style={rows}>
+                <div className="translation" lang="ko" style={{ ...colOf('ko'), ...rows }}>
                   {aligned && lead > 0 && <p className="spacer" aria-hidden="true" />}
                   {ko.map((t, i) => <p key={i} style={order(2 * i + 3)}>{(koPieces?.[i] ?? [t]).map((x, k) => formula(x, k, (s) => s))}</p>)}
                 </div>
               ) : (
-                <div className="translation empty">
+                <div className="translation empty" style={colOf('ko')}>
                   <button className="primary" onClick={translate} disabled={!!busy || !cur.text}>{page}장 해석하기</button>
                   {kind && <p className="muted">이 장은 {PAGE_KIND_LABEL[kind]}(으)로 보여 범위 해석에서는 건너뜁니다. 필요하면 이 버튼으로 해석하세요.</p>}
                   <p className="muted">{cur.text ? '한 번 해석한 장은 저장되어 다시 열 때 바로 보입니다.' : '이 장에는 해석할 글자가 없습니다.'}</p>
@@ -856,6 +919,14 @@ export default function Reader() {
             </div>
           )}
 
+          {cols.slice(1).map((_, k) => (
+            <div key={`split${k}`} className="split" role="separator" aria-orientation="vertical" tabIndex={0} aria-label="칸 너비 조절"
+              title="끌어서 칸 너비 조절(키보드 ←→)" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(upTo(k) * 100)}
+              style={{ gridRow: `1 / span ${1 + (aligned ? lead + paras.length + (showImg ? 1 : 0) : 1)}`, left: `calc((100% - ${(cols.length - 1) * GAP}px) * ${upTo(k)} + ${k * GAP + GAP / 2}px)` }}
+              onPointerDown={(e) => startResize(e, k)} onMouseDown={(e) => e.preventDefault()}
+              onKeyDown={(e) => { if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); resize(k, upTo(k) + (e.key === 'ArrowLeft' ? -0.02 : 0.02), true); } }} />
+          ))}
+
           <div className="after">
             {cur.hidden.length > 0 && (
               <div className="hidden-list">
@@ -863,7 +934,7 @@ export default function Reader() {
                 <ul>{cur.hidden.map((h, i) => <li key={i}>&ldquo;{h.text}&rdquo; <span className="muted">— {h.reason}</span></li>)}</ul>
               </div>
             )}
-            <p className="muted">장 넘기기: 빈 곳을 좌우로 끌기(휴대폰은 화면을 옆으로 밀기) 또는 키보드 ←→.{textView && paras.length > 0 && ' 원서의 단어나 문장을 드래그해서 고르면 해석·인용 복사·형광펜·단어장 버튼이 나옵니다.'}{fm && ' 수식은 원본 쪽에서 잘라 온 그림(‘원본’ 표시)이고, 해석문에도 AI가 쓴 글자 대신 같은 그림을 넣습니다. 그림을 누르면 원본 쪽에서 위치를 보여 줍니다.'}</p>
+            <p className="muted">장 넘기기: 빈 곳을 좌우로 끌기(휴대폰은 화면을 옆으로 밀기) 또는 키보드 ←→. 위 &lsquo;보기&rsquo;에서 원본 쪽·글자·해석 중 볼 것을 고르고, 칸 사이 세로줄을 끌면 칸 너비가 바뀝니다(기기에 저장).{textView && paras.length > 0 && ' 원서의 단어나 문장을 드래그해서 고르면 해석·인용 복사·형광펜·단어장 버튼이 나옵니다.'}{fm && ' 수식은 원본 쪽에서 잘라 온 그림(‘원본’ 표시)이고, 해석문에도 AI가 쓴 글자 대신 같은 그림을 넣습니다. 그림을 누르면 원본 쪽에서 위치를 보여 줍니다.'}</p>
           </div>
         </div>
       </main>
