@@ -1,5 +1,6 @@
 // Supabase Edge entry for the wonseo-reader AI proxy. Logic lives in ../_shared/ai-core.ts (tested under Node).
 import { handle, type Store } from '../_shared/ai-core.ts';
+import type { SyncStore } from '../_shared/sync-core.ts';
 
 const BASE = Deno.env.get('SUPABASE_URL') ?? '';
 // Supabase injects SUPABASE_SECRET_KEYS ({"default":"sb_secret_..."}, apikey header only); the legacy JWT key is the fallback.
@@ -69,6 +70,25 @@ const store: Store = {
   },
 };
 
+// sync-core.ts has checked owner, key and book against hex patterns before any of these run.
+const rpc = async (fn: string, args: object) => {
+  const r = await fetch(`${BASE}/rest/v1/rpc/${fn}`, { method: 'POST', headers: headers(), body: JSON.stringify(args) });
+  if (!r.ok) throw new Error(`${fn} ${r.status}`);
+  const t = await r.text(); // a void function answers with no body
+  return t ? JSON.parse(t) : null;
+};
+const syncStore: SyncStore = {
+  list: (owner) => rpc('wonseo_sync_list', { p_owner: owner }),
+  async get(owner, key) {
+    const r = await fetch(`${BASE}/rest/v1/wonseo_sync?owner=eq.${owner}&key=eq.${key}&select=rev,data`, { headers: headers() });
+    if (!r.ok) throw new Error(`sync get ${r.status}`);
+    return (await r.json())[0] ?? null;
+  },
+  put: (owner, key, rev, data) => rpc('wonseo_sync_put', { p_owner: owner, p_key: key, p_rev: rev, p_data: data }),
+  drop: (owner, book) => rpc('wonseo_sync_drop', { p_owner: owner, p_book: book }),
+  close: (owner) => rpc('wonseo_sync_close', { p_owner: owner }),
+};
+
 /** Ask Supabase Auth who owns this access token (it checks the signature and expiry). */
 async function user(token: string) {
   const r = await fetch(`${BASE}/auth/v1/user`, { headers: { apikey: headers().apikey, Authorization: `Bearer ${token}` } });
@@ -77,4 +97,4 @@ async function user(token: string) {
   return typeof u?.id === 'string' ? { id: u.id as string, email: u.email as string | undefined } : null;
 }
 
-Deno.serve((req) => handle(req, { env: (k) => Deno.env.get(k), store, user }));
+Deno.serve((req) => handle(req, { env: (k) => Deno.env.get(k), store, user, syncStore }));

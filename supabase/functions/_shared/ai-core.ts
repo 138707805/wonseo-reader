@@ -2,6 +2,7 @@
 // Public, no login: every IP gets a monthly allowance, and Claude (paid) also has a monthly cap for the whole app.
 // The allowances and the translation model are set on the admin page (Supabase Auth login + wonseo_admins).
 import Anthropic from '@anthropic-ai/sdk';
+import { sync, type SyncStore } from './sync-core.ts';
 
 export type Engine = 'claude' | 'groq';
 export type Row = { period: string; who: string; engine: Engine; requests: number; cost_usd: number };
@@ -23,7 +24,7 @@ export interface Store {
 /** Claude credit balance an admin read off the Console billing page, and when. */
 export type Credit = { usd: number; at: string };
 /** user(): the Supabase Auth user behind an access token, or null. */
-export type Deps = { env: (k: string) => string | undefined; store: Store; user: (token: string) => Promise<{ id: string; email?: string } | null>; now?: () => Date };
+export type Deps = { env: (k: string) => string | undefined; store: Store; user: (token: string) => Promise<{ id: string; email?: string } | null>; now?: () => Date; syncStore?: SyncStore };
 
 /** Claude models the admin can pick for translation. Prices in USD per million tokens. Haiku has no server-side fallback. */
 export const MODELS = {
@@ -191,6 +192,11 @@ export async function handle(req: Request, deps: Deps): Promise<Response> {
 
   const body = await req.json().catch(() => null);
   if (body?.task === 'admin') return admin(req, body, deps, month, day);
+  if (body?.task === 'sync') {
+    if (!deps.syncStore) return fail('동기화를 지금 쓸 수 없습니다.', 503);
+    const [status, out] = await sync(body, deps.syncStore).catch(() => [503, { error: '동기화 서버 오류입니다. 잠시 뒤 다시 됩니다.' }] as [number, object]);
+    return json(out, status);
+  }
   const task = body?.task;
   const text = typeof body?.text === 'string' ? body.text : '';
   const question = typeof body?.question === 'string' ? body.question.slice(0, 4000) : ''; // quiz questions can quote a passage

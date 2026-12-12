@@ -6,6 +6,9 @@ import { saveFile } from '@/lib/save';
 import { fmtTokens, fmtUsd, needsOcr, searchPages, translateEstimate, type Hit } from '@/lib/text';
 import { EngineSelect } from '@/components/EngineSelect';
 import { getStatus, type Price } from '@/lib/ai';
+import { SyncPanel } from '@/components/Sync';
+import { InstallCard } from '@/components/Pwa';
+import { getCode, syncNow } from '@/lib/sync';
 
 type Job = { name: string; done: number; total: number; error?: string; same?: Book; attached?: boolean };
 
@@ -28,6 +31,10 @@ export default function Library() {
   useEffect(() => {
     reload();
     navigator.storage?.persist?.(); // ask the browser not to evict saved books
+    syncNow(); // coming back to the library: bring what the other devices changed
+    const synced = () => reload(); // books brought or changed by sync
+    addEventListener('sync-applied', synced);
+    return () => removeEventListener('sync-applied', synced);
   }, []);
 
   async function addFiles(files: FileList | File[]) {
@@ -66,6 +73,7 @@ export default function Library() {
         }
         setJobs((js) => js.filter((j) => j.name !== file.name));
         await reload();
+        syncNow();
       } catch (e) {
         console.error(e);
         const name = (e as Error).name;
@@ -77,9 +85,10 @@ export default function Library() {
   }
 
   async function remove(b: Book) {
-    if (!confirm(`"${b.title}"을(를) 서재에서 지울까요? 해석·요약 기록도 함께 지워집니다.`)) return;
+    if (!confirm(`"${b.title}"을(를) 서재에서 지울까요? 해석·요약 기록도 함께 지워집니다.${getCode() ? ' 동기화로 연결된 다른 기기에서도 지워집니다.' : ''}`)) return;
     await deleteBook(b.id);
     reload();
+    syncNow();
   }
 
   const results: { book: Book; hits: Hit[] }[] =
@@ -94,8 +103,8 @@ export default function Library() {
         <span className="row" style={{ marginLeft: 'auto' }}><Link href="/compare">논문 비교표</Link><EngineSelect /></span>
       </div>
       <p className="muted">
-        PDF 원서와 한글(HWP·HWPX) 문서를 여러 권 넣어 두고 한국어 해석·요약·질문·찾기로 공부하세요. 책은 이 기기의 브라우저에만 저장되고,
-        AI 기능을 쓸 때만 해당 부분의 글자가 AI로 보내집니다.
+        PDF 원서와 한글(HWP·HWPX) 문서를 여러 권 넣어 두고 한국어 해석·요약·질문·찾기로 공부하세요. 책은 이 기기의 브라우저에 저장되고,
+        AI 기능을 쓸 때만 해당 부분의 글자가 AI로 보내집니다(아래 &lsquo;기기 사이 동기화&rsquo;를 켜면 암호화해서 서버에도 보관).
       </p>
 
       <label
@@ -112,7 +121,7 @@ export default function Library() {
 
       {jobs.map((j) => (
         <div key={j.name} className="card" role="status">
-          {j.name}: {j.same ? <>{j.attached ? '백업에서 가져온 책에 이 파일을 붙였습니다. 이제 원본 쪽 보기도 됩니다.' : '이미 서재에 있는 책이라 새로 넣지 않았습니다. 해석한 기록은 그 책에 그대로 있습니다.'} <Link href={`/book/${j.same.id}`}>그 책 열기</Link></>
+          {j.name}: {j.same ? <>{j.attached ? '다른 기기에서 가져온 책에 이 파일을 붙였습니다. 이제 원본 쪽 보기도 됩니다.' : '이미 서재에 있는 책이라 새로 넣지 않았습니다. 해석한 기록은 그 책에 그대로 있습니다.'} <Link href={`/book/${j.same.id}`}>그 책 열기</Link></>
             : j.error ? <span className="error">{j.error}</span> : j.total ? `읽는 중 ${j.done}/${j.total}장 (숨은 글자 검사 포함)` : '여는 중…'}
           {(j.error || j.same) && <button className="link" style={{ marginLeft: 8 }} onClick={() => setJobs((js) => js.filter((x) => x.name !== j.name))}>닫기</button>}
         </div>
@@ -160,7 +169,7 @@ export default function Library() {
                 )}
                 <div className="row" style={{ marginTop: 8 }}>
                   {hidden > 0 && <span className="badge danger">숨은 글자 {hidden}곳</span>}
-                  {b.kind !== 'hwp' && !withFile.has(b.id) && <span className="badge" title="백업에서 가져온 책: 글자·해석·메모는 있고 원본 쪽 그림은 없음">원본 PDF 없음 · 같은 파일을 넣으면 붙음</span>}
+                  {b.kind !== 'hwp' && !withFile.has(b.id) && <span className="badge" title="다른 기기에서(백업·동기화) 가져온 책: 글자·해석·메모는 있고 원본 쪽 그림은 없음">원본 PDF 없음 · 같은 파일을 넣으면 붙음</span>}
                   {scanned > 0 && <span className="badge" title="책을 열면 이 기기에서 그림 속 글자를 읽습니다(무료, 파일은 올리지 않음)">스캔본: 글자 읽기 전 {scanned}장 · 열면 자동으로 읽음</span>}
                   <button className="link" style={{ marginLeft: 'auto' }} onClick={() => remove(b)}>지우기</button>
                 </div>
@@ -169,6 +178,8 @@ export default function Library() {
           })}
         </section>
       )}
+      <SyncPanel />
+      <InstallCard />
       <section className="card stack" aria-label="다른 기기로 옮기기">
         <h2 style={{ fontSize: '1rem', margin: 0 }}>다른 기기로 옮기기 (백업 파일)</h2>
         <p className="muted">
@@ -192,6 +203,7 @@ export default function Library() {
                 const r = await importBackup(await f.text());
                 setBackupMsg({ text: `불러왔습니다: 새 책 ${r.added}권${r.merged ? `, 이미 있던 책 ${r.merged}권은 기록을 합침` : ''}.` });
                 reload();
+                syncNow();
               } catch (err) {
                 setBackupMsg({ text: (err as Error).name === 'QuotaExceededError' ? '기기 저장 공간이 부족합니다.' : (err as Error).message, error: true });
               }

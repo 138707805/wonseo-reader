@@ -2,7 +2,7 @@
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState, type RefObject, type CSSProperties, type PointerEvent, type ReactNode } from 'react';
-import { all, cacheEntries, get, put, type Book, type Page } from '@/lib/db';
+import { all, cacheEntries, get, put, type Book, type Page, touched } from '@/lib/db';
 import { ai, getStatus, type Price } from '@/lib/ai';
 import { bestSentence, chunkPages, detectPageNumbers, fileForPrinted, fmtTokens, fmtUsd, isKorean, needsOcr, printedLabel, questionWords, rankPages, searchPages, sections, splitQuiz, translateEstimate, glossaryFor, glossarySample, pageEdges, pageKind, parseGlossary, PAGE_KIND_LABEL, protectFormulas, untag, withFormulas, type Formula } from '@/lib/text';
 import type { Pdf } from '@/lib/pdf';
@@ -186,11 +186,23 @@ export default function Reader() {
   const [words, setWords] = useState<Word[]>([]);
   const [toast, setToast] = useState('');
   const [meaning, setMeaning] = useState<{ q: string; words: string[]; hits: { page: number; sentence: string }[] } | null>(null);
+  const [synced, setSynced] = useState(0); // bumped when sync changed this book (lib/sync.ts): read it again
+  useEffect(() => {
+    const on = (e: Event) => {
+      if (!(e as CustomEvent<string[]>).detail.includes(id)) return;
+      get<Book>('books', id).then((b) => { if (b) { if (bookRef.current) bookRef.current = b; setBook(b); } });
+      setSynced((n) => n + 1);
+    };
+    addEventListener('sync-applied', on);
+    return () => removeEventListener('sync-applied', on);
+  }, [id]);
   useEffect(() => {
     get<string>('cache', `${id}:glossary`).then((g) => { setGlossary(g ?? null); setGlossaryEdit(g ?? ''); });
     get<Meta>('cache', `${id}:meta`).then((m) => setMeta(m ?? null));
     get<Note[]>('cache', `${id}:notes`).then((n) => setNotes(n ?? []));
     get<Word[]>('cache', `${id}:vocab`).then((w) => setWords(w ?? []));
+  }, [id, synced]);
+  useEffect(() => {
     setCiteStyle((localStorage.getItem('citeStyle') as Style) || 'apa');
     const l = localStorage.getItem('layout');
     if (l && l in LAYOUTS) setLay(l as Lay);
@@ -326,6 +338,7 @@ export default function Reader() {
   useEffect(() => {
     if (!book) return;
     localStorage.setItem(`last:${id}`, String(page));
+    touched.add(id); // the reading position syncs too
     history.replaceState(null, '', `?p=${page}${query ? `&q=${encodeURIComponent(query)}` : ''}`);
     setTr(null); setErr(''); setSpot(null);
     if (flow === 'page') setSel(''); // the scroll view keeps a selection while the page in view changes
@@ -354,7 +367,7 @@ export default function Reader() {
       }
       setTrs(t); setSums(s);
     });
-  }, [flow, id]);
+  }, [flow, id, synced]);
   useEffect(() => {
     if (flow !== 'scroll' || outline || !book) return;
     if (book.kind === 'hwp' || noFile) setOutline([]);
@@ -1005,7 +1018,7 @@ export default function Reader() {
             <div className="col-head src" style={colOf('src')}>
               <strong>원서</strong>
               {noFile ? (
-                <p className="muted">백업에서 가져온 책이라 원본 PDF가 이 기기에 없습니다. 글자·해석·메모는 그대로 쓸 수 있고, 서재에 같은 PDF 파일을 넣으면 원본 쪽 보기도 됩니다.</p>
+                <p className="muted">다른 기기에서(백업·동기화) 가져온 책이라 원본 PDF가 이 기기에 없습니다. 글자·해석·메모는 그대로 쓸 수 있고, 서재에 같은 PDF 파일을 넣으면 원본 쪽 보기도 됩니다.</p>
               ) : hwp ? (
                 <p className="muted">한글 문서는 글자로만 보여 줍니다. 쪽 나눔은 한글에 마지막으로 저장된 배치를 따르므로 한글 화면과 조금 다를 수 있습니다.</p>
               ) : viewToggle}

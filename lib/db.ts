@@ -1,4 +1,5 @@
-// Books live only in this browser (IndexedDB): nothing is uploaded except the text sent for AI.
+// Books live in this browser (IndexedDB): nothing is uploaded except the text sent for AI, and, only if sync is turned on,
+// each book's text and study data encrypted on this device (lib/sync.ts). The PDF itself never leaves the device.
 
 export type Hidden = { text: string; reason: string; rect: number[] }; // rect at scale 1, top-left origin; [] for 한글 files
 // ocr: text was read from the page image (scanned page). nums: numbers in its header/footer, from which the printed
@@ -38,7 +39,13 @@ async function run<T>(store: Store, mode: IDBTransactionMode, fn: (s: IDBObjectS
 }
 
 export const get = <T>(store: Store, key: string) => run<T | undefined>(store, 'readonly', (s) => s.get(key));
-export const put = (store: Store, key: string, value: unknown) => run(store, 'readwrite', (s) => s.put(value, key));
+/** Books written since sync last looked (lib/sync.ts). In memory only, so the first sync after a page load checks every book. */
+export const touched = new Set<string>();
+export const put = (store: Store, key: string, value: unknown) => {
+  if (store !== 'files') touched.add(key.split(':')[0]);
+  return run(store, 'readwrite', (s) => s.put(value, key));
+};
+export const del = (store: Store, key: string | IDBKeyRange) => run(store, 'readwrite', (s) => s.delete(key));
 export const all = <T>(store: Store) => run<T[]>(store, 'readonly', (s) => s.getAll());
 
 export async function deleteBook(id: string) {

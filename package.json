@@ -10,7 +10,7 @@
     "start": "next start",
     "typecheck": "tsc --noEmit",
     "test": "node --experimental-strip-types --test lib/*.test.ts supabase/functions/_shared/*.test.ts",
-    "e2e": "node scripts/e2e.mjs",
+    "e2e": "node --experimental-strip-types --disable-warning=ExperimentalWarning scripts/e2e.mjs",
     "deploy:edge": "bash scripts/deploy-edge.sh"
   },
   "dependencies": {

@@ -9,6 +9,7 @@ import { createRequire } from 'node:module';
 
 // Uses a globally installed Playwright (CommonJS require honours NODE_PATH).
 const { chromium, devices } = createRequire(import.meta.url)('playwright');
+const { sync, memoryStore } = await import('../supabase/functions/_shared/sync-core.ts'); // the real server rules, in memory
 
 const shots = process.argv[2];
 const dir = mkdtempSync(join(tmpdir(), 'wonseo-e2e-'));
@@ -168,7 +169,7 @@ try {
   // Search across both books.
   await page.getByLabel('모든 책에서 찾기').fill('energy');
   await page.locator('.hits a').first().waitFor();
-  assert.equal(await page.locator('section.card strong').count(), 2, 'both books match "energy"');
+  assert.equal(await page.locator('section.card:has(.hits) strong').count(), 2, 'both books match "energy"');
   if (shots) await page.screenshot({ path: join(shots, '1-library.png') });
 
   // Open Biology, page 1.
@@ -825,7 +826,7 @@ try {
   await p2.getByRole('link', { name: 'Biology Basics' }).click();
   await p2.getByText('세포는 생명의 기본 단위입니다.').first().waitFor();
   await p2.locator('.original mark.hl').waitFor();
-  await p2.getByText('백업에서 가져온 책이라 원본 PDF가 이 기기에 없습니다').waitFor();
+  await p2.getByText('다른 기기에서(백업·동기화) 가져온 책이라 원본 PDF가 이 기기에 없습니다').waitFor();
   assert.equal(await p2.getByRole('button', { name: /원본 쪽/, includeHidden: true }).count(), 0, 'no page image without the PDF');
   await p2.getByRole('tab', { name: '메모' }).click();
   assert.equal(await p2.getByLabel('1장 메모').inputValue(), '세포의 발전소');
@@ -834,7 +835,7 @@ try {
   await p2.getByText(`불러왔습니다: 새 책 0권, 이미 있던 책 ${backup.books.length}권은 기록을 합침.`).waitFor();
   assert.equal(await p2.getByRole('link', { name: 'Biology Basics' }).count(), 1, 'no duplicate on a second import');
   await p2.locator('input[type=file][accept*=pdf]').setInputFiles(bookA);
-  await p2.getByText('백업에서 가져온 책에 이 파일을 붙였습니다').waitFor({ timeout: 30000 });
+  await p2.getByText('다른 기기에서 가져온 책에 이 파일을 붙였습니다').waitFor({ timeout: 30000 });
   assert.equal(await bioCard.getByText(/원본 PDF 없음/).count(), 0);
   await p2.getByRole('link', { name: '그 책 열기' }).click();
   await pickLayout('원본 쪽 | 해석', p2);
@@ -842,6 +843,82 @@ try {
   assert.equal(otherAi.length, 0, 'the other device sent nothing to the AI');
   if (shots) await p2.screenshot({ path: join(shots, '5c-other-device.png') });
   await other.close();
+
+  // Sync between two devices (a computer and a phone) through the real sync rules with an in-memory server: the server only
+  // ever gets encrypted parts; the phone gets the book, its translation and the reading position without any AI call; a
+  // deletion on one device reaches the other; turning off with "delete from the server" turns the other device off too.
+  {
+    const store = memoryStore(), syncSent = [], aiCalls = [];
+    const serve = (ctx) => ctx.route('**/functions/v1/wonseo-ai', async (route) => {
+      if (route.request().method() === 'GET') return route.fulfill({ json: { claude: true, groq: true, claudeLeftUsd: 0.5, groqLeft: 100 } });
+      const b = route.request().postDataJSON();
+      if (b.task !== 'sync') { aiCalls.push(b); return route.fulfill({ json: { text: b.task === 'translate' ? '세포는 생명의 기본 단위입니다.' : 'Mitochondria => 미토콘드리아', engine: 'claude' } }); }
+      syncSent.push(route.request().postData());
+      const [status, json] = await sync(b, store);
+      return route.fulfill({ status, json });
+    });
+    const pc = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+    const phone = await browser.newContext({ ...devices['Galaxy S9+'] });
+    await serve(pc); await serve(phone);
+    const a = await pc.newPage(), b = await phone.newPage();
+    for (const pg of [a, b]) { pg.setDefaultTimeout(15000); pg.on('dialog', (d) => d.accept()); }
+    const status = (pg) => pg.getByRole('region', { name: '기기 사이 동기화' }).getByText(/^마지막 동기화/);
+    const syncAgain = async (pg) => { await pg.getByRole('button', { name: '지금 동기화' }).click(); await pg.getByRole('button', { name: '지금 동기화' }).and(pg.locator(':enabled')).waitFor(); };
+
+    await a.goto(base);
+    await a.getByText('아직 서재가 비어 있습니다.').waitFor();
+    await a.locator('input[type=file][accept*=pdf]').setInputFiles(bookA);
+    await a.getByRole('link', { name: 'Biology Basics' }).click();
+    await a.getByRole('button', { name: '1장 해석하기' }).click();
+    await a.getByText('세포는 생명의 기본 단위입니다.').first().waitFor();
+    await a.getByRole('button', { name: '다음 장' }).click();
+    await a.getByRole('link', { name: '← 서재' }).click();
+    await a.getByRole('button', { name: '동기화 켜기 (새 코드)' }).click();
+    await status(a).waitFor();
+    const code = await a.getByLabel('동기화 코드').innerText();
+    if (shots) await a.getByRole('region', { name: '기기 사이 동기화' }).screenshot({ path: join(shots, '5d-sync-card.png') });
+    assert.match(code, /^[A-Z2-9]{5}(-[A-Z2-9]{5}){3}$/);
+    const wire = syncSent.join('\n');
+    for (const plain of ['Mitochondria', 'Biology', '세포', code, code.replace(/-/g, '')]) assert.ok(!wire.includes(plain), `"${plain}" never reaches the server`);
+    assert.ok([...store.rows.keys()].some((k) => k.endsWith('.p0')) && [...store.rows.keys()].some((k) => k.endsWith('.t0')), 'text and translations sent as parts');
+
+    // The phone opens the link sent from the computer.
+    await b.goto(`${base}/#sync=${code}`);
+    await b.getByRole('link', { name: 'Biology Basics' }).waitFor();
+    assert.equal(new URL(b.url()).hash, '', 'the code is taken out of the address bar');
+    await b.locator('article').filter({ hasText: 'Biology Basics' }).getByText('이어 읽기 2장').waitFor();
+    await b.locator('article').filter({ hasText: 'Biology Basics' }).getByText(/원본 PDF 없음/).waitFor();
+    if (shots) await b.screenshot({ path: join(shots, '5e-sync-phone-library.png'), fullPage: true });
+    await b.getByRole('link', { name: 'Biology Basics' }).click();
+    await b.getByRole('button', { name: '이전 장' }).click();
+    await b.getByText('세포는 생명의 기본 단위입니다.').first().waitFor();
+    assert.equal(aiCalls.filter((x) => x.task === 'translate').length, 1, 'only the computer asked the AI; the phone got the translation by sync');
+    if (shots) await b.screenshot({ path: join(shots, '5d-sync-phone.png') });
+
+    // Deleted on the computer → gone from the phone at its next sync.
+    await a.locator('article').filter({ hasText: 'Biology Basics' }).getByRole('button', { name: '지우기' }).click();
+    await a.getByText('아직 서재가 비어 있습니다.').waitFor();
+    await syncAgain(a); // after the sync the deletion started
+    await b.getByRole('link', { name: '← 서재' }).click();
+    await syncAgain(b);
+    await b.getByText('아직 서재가 비어 있습니다.').waitFor();
+
+    // Off with "delete from the server": nothing of this code stays there, and the phone turns off at its next sync.
+    await a.getByRole('button', { name: '끄고 서버에서 지우기' }).click();
+    await a.getByText('서버의 동기화 자료를 지우고 동기화를 껐습니다.').waitFor();
+    assert.deepEqual([...store.rows.keys()].map((k) => k.split('/')[1]), ['~closed']);
+    await b.getByRole('button', { name: '지금 동기화' }).click(); // the panel turns off, so no button to wait for
+    await b.getByText(/다른 기기에서 동기화를 끄고 서버 자료를 지워서 이 기기도 꺼졌습니다/).waitFor();
+    await b.getByRole('button', { name: '동기화 켜기 (새 코드)' }).waitFor();
+
+    // Installable: the manifest and icons are served, and the service worker takes the page.
+    const man = await (await fetch(`${base}/manifest.webmanifest`)).json();
+    assert.equal(man.display, 'standalone');
+    for (const i of man.icons) assert.equal((await fetch(base + i.src)).headers.get('content-type'), 'image/png', i.src);
+    assert.ok(await a.evaluate(() => navigator.serviceWorker.ready.then((r) => !!r.active)), 'service worker active');
+    await a.getByRole('region', { name: '앱으로 설치' }).waitFor();
+    await pc.close(); await phone.close();
+  }
 
   // A phone (touch): a quick swipe turns the page, and the next tap still works (the swipe once became a browser
   // fling, and the phone dropped the tap that stopped it: ▶ did nothing on the first press).
