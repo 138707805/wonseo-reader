@@ -105,6 +105,18 @@ button.formula .tag { position: absolute; top: -9px; right: -4px; padding: 0 4px
 .translation.empty { border: 1px dashed var(--line); border-radius: 12px; padding: 20px; text-align: center; }
 .translation.empty button { font-size: 17px; padding: 10px 20px; }
 .translation.empty p { margin: 12px 0 0; }
+/* 이어서 스크롤: pages one after another, each original paragraph beside its translation; a summary card starts each part */
+/* room after the last page, so it too can scroll to the top (the page box follows the page at the top) */
+.flow { padding-bottom: calc(100vh - 160px); }
+.flow-page { padding: 6px 0 12px; border-top: 1px solid var(--line); scroll-margin-top: 56px; content-visibility: auto; contain-intrinsic-size: auto 900px; }
+.flow-head { margin: 0 0 8px; font-size: 13px; font-weight: normal; color: var(--muted); }
+.pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); column-gap: 32px; }
+.pair.one, .flow.ko-only .pair { grid-template-columns: minmax(0, 1fr); max-width: 46em; }
+.flow.ko-only .pair:not(.one) > :first-child { display: none; }
+.pair p { margin: 0 0 1em; font-size: var(--fs, 17px); line-height: 1.75; }
+.pair .src { font-family: Georgia, 'Times New Roman', serif; }
+.tr-btn { align-self: start; border: 1px dashed var(--line); border-radius: 12px; padding: 16px; text-align: center; }
+.sec-sum { margin: 16px 0; }
 .spacer { margin: 0 !important; }
 .tabs { display: flex; gap: 4px; flex-wrap: wrap; margin-bottom: 12px; }
 .tabs button[aria-selected=true], .tabs button[aria-pressed=true] { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
@@ -153,6 +165,10 @@ blockquote { margin: 0; padding-left: 12px; border-left: 3px solid var(--hl); fo
   .reader.aligned .translation > p { margin-bottom: 1.4em; }
   .reader.aligned .spacer, .reader.aligned .original > p.twin, .reader[data-mode=tool] > :not(.tool) { display: none; }
   .reader.aligned .after { order: 99999; }
+  /* the scroll view stacks each pair: the original small and grey, then its translation */
+  .pair { grid-template-columns: minmax(0, 1fr); }
+  .pair .src { margin-bottom: 4px; color: var(--muted); font-size: calc(var(--fs, 17px) - 2px); line-height: 1.55; }
+  .pair.one .src { color: inherit; font-size: var(--fs, 17px); line-height: 1.75; }
 }
 table { border-collapse: collapse; width: 100%; font-size: 14px; }
 th, td { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--line); }

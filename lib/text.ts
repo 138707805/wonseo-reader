@@ -440,6 +440,22 @@ export function rankPages(pages: string[], keywords: string[], top = 4): number[
     .map((r) => r.i);
 }
 
+/**
+ * Cut a book into parts to summarize one by one while reading on: at its chapters (the PDF's table of contents) when it
+ * has them, pages before the first chapter as a part of their own, and every part at most `max` pages.
+ */
+export function sections(pageCount: number, chapters: { page: number; title: string }[], max = 10): { from: number; to: number; title: string }[] {
+  const starts: [number, string][] = [];
+  for (const c of chapters.filter((c) => c.page >= 1 && c.page <= pageCount).sort((a, b) => a.page - b.page)) if (starts.at(-1)?.[0] !== c.page) starts.push([c.page, c.title]);
+  if (starts[0]?.[0] !== 1) starts.unshift([1, '']);
+  const out: { from: number; to: number; title: string }[] = [];
+  starts.forEach(([from, title], i) => {
+    const end = (starts[i + 1]?.[0] ?? pageCount + 1) - 1;
+    for (let a = from; a <= end; a += max) out.push({ from: a, to: Math.min(end, a + max - 1), title });
+  });
+  return out;
+}
+
 /** Split page texts into chunks of at most `max` chars, each tagged with its page numbers. */
 export function chunkPages(pages: { n: number; text: string }[], max: number): string[] {
   const chunks: string[] = [];

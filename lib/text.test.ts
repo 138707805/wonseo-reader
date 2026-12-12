@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { toParagraphs, inkContrast, hiddenReason, searchPages, rankPages, chunkPages, stripZeroWidth, isKorean, questionWords, edgeRepeats, translateEstimate, fmtTokens, fmtUsd, splitQuiz, bestSentence, ocrText, needsOcr, brokenText, pageNumberIn, detectPageNumbers, fileForPrinted, printedLabel, columnOrder, pageKind, parseGlossary, glossaryFor, glossarySample, pageEdges, groupLines, isMathLine, formulaBlocks, withFormulas, protectFormulas, untag } from './text.ts';
+import { toParagraphs, inkContrast, hiddenReason, searchPages, rankPages, chunkPages, sections, stripZeroWidth, isKorean, questionWords, edgeRepeats, translateEstimate, fmtTokens, fmtUsd, splitQuiz, bestSentence, ocrText, needsOcr, brokenText, pageNumberIn, detectPageNumbers, fileForPrinted, printedLabel, columnOrder, pageKind, parseGlossary, glossaryFor, glossarySample, pageEdges, groupLines, isMathLine, formulaBlocks, withFormulas, protectFormulas, untag } from './text.ts';
 
 test('toParagraphs splits on big gaps and re-joins hyphens', () => {
   const out = toParagraphs([
@@ -37,6 +37,16 @@ test('rankPages prefers pages dense in rare keywords', () => {
   const pages = ['the cell the cell', 'mitochondria energy mitochondria', 'the energy'];
   assert.deepEqual(rankPages(pages, ['mitochondria', 'energy'], 2), [1, 2]);
   assert.deepEqual(rankPages(pages, ['zzz']), []);
+});
+
+test('sections: chapters from the table of contents, long ones cut, or every max pages', () => {
+  assert.deepEqual(sections(25, [], 10), [{ from: 1, to: 10, title: '' }, { from: 11, to: 20, title: '' }, { from: 21, to: 25, title: '' }]);
+  assert.deepEqual(sections(30, [{ page: 3, title: '1 Cells' }, { page: 17, title: '2 Energy' }, { page: 17, title: '2.1 dup' }, { page: 99, title: 'out of range' }], 10), [
+    { from: 1, to: 2, title: '' }, // front matter before the first chapter
+    { from: 3, to: 12, title: '1 Cells' }, { from: 13, to: 16, title: '1 Cells' }, // a long chapter in two parts
+    { from: 17, to: 26, title: '2 Energy' }, { from: 27, to: 30, title: '2 Energy' }, // the first title of a page is kept
+  ]);
+  assert.deepEqual(sections(4, [{ page: 1, title: 'Intro' }], 10), [{ from: 1, to: 4, title: 'Intro' }]);
 });
 
 test('chunkPages keeps page tags and respects size', () => {

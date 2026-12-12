@@ -129,6 +129,25 @@ async function paint(page: PDFPageProxy, canvas: HTMLCanvasElement, viewport: Pa
   }
 }
 
+/**
+ * The PDF's own table of contents (bookmarks) as chapter starts. A single top entry (often the paper's title) is
+ * looked into for its parts. Empty when there is none; a broken entry is left out.
+ */
+export async function chapters(pdf: Pdf): Promise<{ page: number; title: string }[]> {
+  let items = (await pdf.getOutline().catch(() => null)) ?? [];
+  while (items.length === 1 && items[0].items?.length) items = items[0].items;
+  const out: { page: number; title: string }[] = [];
+  for (const it of items) {
+    try {
+      const dest = typeof it.dest === 'string' ? await pdf.getDestination(it.dest) : it.dest;
+      const ref = dest?.[0];
+      const i = typeof ref === 'number' ? ref : ref ? await pdf.getPageIndex(ref) : -1;
+      if (i >= 0) out.push({ page: i + 1, title: it.title.trim() });
+    } catch { /* an entry pointing nowhere */ }
+  }
+  return out;
+}
+
 /** Draw page n into the canvas sharp for a CSS width (CSS sizes it); returns the page size in PDF units, or null if superseded. */
 export async function renderPage(pdf: Pdf, n: number, canvas: HTMLCanvasElement, width: number) {
   const page = await pdf.getPage(n);

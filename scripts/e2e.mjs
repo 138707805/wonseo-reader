@@ -13,8 +13,8 @@ const { chromium, devices } = createRequire(import.meta.url)('playwright');
 const shots = process.argv[2];
 const dir = mkdtempSync(join(tmpdir(), 'wonseo-e2e-'));
 
-/** Minimal valid PDF with Helvetica text; each page is a raw content stream. */
-function makePdf(streams) {
+/** Minimal valid PDF with Helvetica text; each page is a raw content stream. outline: bookmarks, one top entry holding parts. */
+function makePdf(streams, outline) {
   const objs = [];
   const pageIds = streams.map((_, i) => 4 + i * 2);
   objs[1] = '<< /Type /Catalog /Pages 2 0 R >>';
@@ -24,6 +24,13 @@ function makePdf(streams) {
     objs[4 + i * 2] = `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents ${5 + i * 2} 0 R >>`;
     objs[5 + i * 2] = `<< /Length ${s.length} >>\nstream\n${s}\nendstream`;
   });
+  if (outline) {
+    const root = objs.length, top = root + 1, kids = outline.kids.map((_, i) => top + 1 + i);
+    objs[1] = `<< /Type /Catalog /Pages 2 0 R /Outlines ${root} 0 R >>`;
+    objs[root] = `<< /Type /Outlines /First ${top} 0 R /Last ${top} 0 R /Count 1 >>`;
+    objs[top] = `<< /Title (${outline.title}) /Parent ${root} 0 R /First ${kids[0]} 0 R /Last ${kids.at(-1)} 0 R /Count ${kids.length} /Dest [${pageIds[0]} 0 R /Fit] >>`;
+    outline.kids.forEach((k, i) => { objs[kids[i]] = `<< /Title (${k.title}) /Parent ${top} 0 R${i ? ` /Prev ${kids[i - 1]} 0 R` : ''}${kids[i + 1] ? ` /Next ${kids[i + 1]} 0 R` : ''} /Dest [${pageIds[k.page - 1]} 0 R /Fit] >>`; });
+  }
   let out = '%PDF-1.4\n';
   const offs = [];
   for (let i = 1; i < objs.length; i++) { offs[i] = out.length; out += `${i} 0 obj\n${objs[i]}\nendobj\n`; }
@@ -71,6 +78,15 @@ const bookE = join(dir, 'Formula Paper.pdf');
 writeFileSync(bookE, makePdf([[lines(720, ['The difference of the two energies has a simple meaning, so we can put:']),
   'BT /F1 12 Tf 230 690 Td (H0 - E0 = K0 + C) Tj ET', 'BT /F1 12 Tf 230 672 Td (H1 - E1 = K1 + C) Tj ET',
   lines(640, ['because C does not change during the emission of light.'])].join('\n')]));
+
+// A paper with its own table of contents (bookmarks): the scroll view cuts its summaries at the parts.
+const bookF = join(dir, 'Outline Paper.pdf');
+writeFileSync(bookF, makePdf([
+  [lines(720, ['Groups decide better when members speak up.', 'Silence hides useful facts.']), lines(660, ['Leaders can invite dissent early.'])].join('\n'),
+  lines(720, ['Earlier studies measured dissent by surveys.']),
+  lines(720, ['Teams with open dissent made fewer errors.']),
+  lines(720, ['The effect was largest in new teams.']),
+], { title: 'Outline Paper', kids: [{ title: 'Intro', page: 1 }, { title: 'Results', page: 3 }] }));
 
 const port = 3999;
 const server = spawn(process.execPath, ['node_modules/next/dist/bin/next', 'start', '-p', String(port)], { stdio: 'inherit', env: process.env });
@@ -639,6 +655,71 @@ try {
   await page.getByRole('button', { name: '다시 해석' }).click();
   await page.locator('.translation button.formula').waitFor();
   assert.equal(await page.locator('.col-head .note').count(), 0);
+  await page.getByRole('link', { name: '← 서재' }).click();
+
+  // 이어서 스크롤: pages one after another, each original paragraph beside its translation, a summary card at the start of
+  // each part (the PDF's own table of contents), the page box following the page at the top of the screen.
+  await page.locator('input[type=file][accept*=pdf]').setInputFiles(bookF);
+  await page.getByRole('link', { name: 'Outline Paper' }).click();
+  await page.locator('.original').getByText('Groups decide better').waitFor({ timeout: 30000 });
+  await openMenu('보기');
+  await page.getByRole('button', { name: '이어서 스크롤', exact: true }).click();
+  await page.locator('.flow-page').nth(3).waitFor({ state: 'attached' });
+  await page.locator('.sec-sum').nth(1).waitFor(); // the bookmarks are read after the pages show
+  assert.equal(await page.locator('.reader').count(), 0);
+  assert.deepEqual(await page.locator('.sec-sum > strong').allInnerTexts(), ['요약 · Intro (1–2장)', '요약 · Results (3–4장)'], 'parts from the PDF bookmarks, under its title entry');
+  await openMenu('보기');
+  assert.deepEqual(await page.getByRole('group', { name: '보기 방식' }).getByRole('button').allInnerTexts(), ['글자 | 해석', '해석만'], 'no page image in the scroll view');
+  await page.keyboard.press('Escape');
+  const flowFrom = sent.length;
+  await page.locator('#pg-1').getByRole('button', { name: '1장 해석하기' }).click();
+  await page.locator('#pg-1 .pair .ko').nth(1).waitFor();
+  assert.deepEqual(await page.locator('#pg-1 .pair').evaluateAll((ps) => ps.map((p) => [p.querySelector('.src').innerText, p.querySelector('.ko').innerText])),
+    [['Groups decide better when members speak up. Silence hides useful facts.', '세포는 생명의 기본 단위입니다.'], ['Leaders can invite dissent early.', '미토콘드리아는 에너지를 만듭니다.']], 'each paragraph beside its translation');
+  assert.equal(await page.locator('#pg-1 .pair').first().evaluate((p) => getComputedStyle(p).gridTemplateColumns.split(' ').length), 2);
+  await page.locator('.sec-sum').first().getByRole('button', { name: '이 부분 요약 보기' }).click();
+  await page.locator('.sec-sum').first().getByText('세포는 생명의 기본 단위다').waitFor();
+  assert.deepEqual(sent.slice(flowFrom).map((b) => b.task), ['glossary', 'translate', 'summarize'], 'a summary only when asked');
+  assert.match(sent.at(-1).text, /^\[p\.1\]\nGroups decide[\s\S]*\[p\.2\]\nEarlier studies/);
+  const topOf = (p) => page.locator(`#pg-${p}`).evaluate((el) => Math.round(el.getBoundingClientRect().top));
+  const jumpBox = page.getByLabel('파일 장 번호로 이동');
+  await page.locator('.sec-sum').first().getByRole('button', { name: '[2장]' }).click(); // a cite in the summary scrolls to its page
+  await page.waitForFunction(() => document.querySelector('[aria-label="파일 장 번호로 이동"]').value === '2');
+  assert.ok(Math.abs((await topOf(2)) - 56) < 8, 'page 2 at the top');
+  await page.getByRole('button', { name: '다음 장' }).click();
+  await page.waitForFunction(() => document.querySelector('[aria-label="파일 장 번호로 이동"]').value === '3');
+  assert.ok(Math.abs((await topOf(3)) - 56) < 8, 'page 3 at the top');
+  await page.mouse.wheel(0, (await topOf(4)) - 56); // scrolling by hand: the page box follows
+  await page.waitForFunction(() => document.querySelector('[aria-label="파일 장 번호로 이동"]').value === '4');
+  await page.waitForURL(/\?p=4$/);
+  if (shots) await page.screenshot({ path: join(shots, '7d-scroll.png') });
+  // The selection tools work on the page the selection is on, not the page in the box.
+  await page.locator('#pg-3 .src').evaluate((el) => getSelection().selectAllChildren(el));
+  await page.locator('.selbar').getByRole('button', { name: '형광펜' }).click();
+  await page.locator('#pg-3 mark.hl').waitFor();
+  assert.equal(await jumpBox.inputValue(), '4');
+  // Reload: still the scroll view, at the same page; the summary is saved and shared with the 요약 tool.
+  await page.reload();
+  await page.locator('.sec-sum').first().getByText('세포는 생명의 기본 단위다').waitFor();
+  await page.waitForFunction(() => document.querySelector('[aria-label="파일 장 번호로 이동"]').value === '4');
+  await page.waitForTimeout(300); // the page box must stay
+  assert.equal(await jumpBox.inputValue(), '4');
+  assert.ok(Math.abs((await topOf(4)) - 56) < 8, 'opens at the page being read');
+  await pickLayout('해석만');
+  assert.equal(await page.locator('#pg-1 .src').first().isVisible(), false);
+  assert.equal(await page.locator('#pg-1 .ko').first().isVisible(), true);
+  await pickLayout('글자 | 해석');
+  const sumFrom = sent.length;
+  await page.getByRole('tab', { name: '요약' }).click();
+  await page.getByLabel('요약 시작 장').fill('1');
+  await page.getByLabel('요약 끝 장').fill('2');
+  await page.getByRole('button', { name: '범위 요약' }).click();
+  await page.locator('.tool .card').getByText('세포는 생명의 기본 단위다').waitFor();
+  assert.equal(sent.length, sumFrom, 'the part summary was reused');
+  await page.getByRole('tab', { name: '원서·해석' }).click();
+  await openMenu('보기');
+  await page.getByRole('button', { name: '장씩 넘기기', exact: true }).click();
+  await page.locator('.reader .original').getByText('The effect was largest').waitFor(); // page turning again, at the same page
   await page.getByRole('link', { name: '← 서재' }).click();
 
   // The same file again opens the copy that has its translations instead of adding an empty duplicate.

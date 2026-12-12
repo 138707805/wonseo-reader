@@ -1,10 +1,10 @@
 'use client';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode } from 'react';
-import { all, get, put, type Book, type Page } from '@/lib/db';
+import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState, type RefObject, type CSSProperties, type PointerEvent, type ReactNode } from 'react';
+import { all, cacheEntries, get, put, type Book, type Page } from '@/lib/db';
 import { ai, getStatus, type Price } from '@/lib/ai';
-import { bestSentence, chunkPages, detectPageNumbers, fileForPrinted, fmtTokens, fmtUsd, isKorean, needsOcr, printedLabel, questionWords, rankPages, searchPages, splitQuiz, translateEstimate, glossaryFor, glossarySample, pageEdges, pageKind, parseGlossary, PAGE_KIND_LABEL, protectFormulas, untag, withFormulas, type Formula } from '@/lib/text';
+import { bestSentence, chunkPages, detectPageNumbers, fileForPrinted, fmtTokens, fmtUsd, isKorean, needsOcr, printedLabel, questionWords, rankPages, searchPages, sections, splitQuiz, translateEstimate, glossaryFor, glossarySample, pageEdges, pageKind, parseGlossary, PAGE_KIND_LABEL, protectFormulas, untag, withFormulas, type Formula } from '@/lib/text';
 import type { Pdf } from '@/lib/pdf';
 import { Rich } from '@/components/Rich';
 import { EngineSelect } from '@/components/EngineSelect';
@@ -55,6 +55,25 @@ const FS_MIN = 12, FS_MAX = 30; // reading text size range in px (17 by default)
 /** Close the open top menus (더보기, 보기, 해석 설정), except the one holding `keep`. */
 const closeMenus = (keep?: Node | null) => document.querySelectorAll<HTMLDetailsElement>('details.menu[open]').forEach((d) => { if (!keep || !d.contains(keep)) d.open = false; });
 
+let lastInput = 0; // when the reader last wheeled, touched, clicked or pressed a key (the scroll view sets it)
+/**
+ * The scroll view: bring page p to the top and keep it there for a few frames while the pages around it are drawn
+ * (off-screen ones only had a guessed height), until the reader scrolls on their own.
+ */
+function scrollToPage(p: number) {
+  const el = document.getElementById(`pg-${p}`);
+  if (!el) return false;
+  const start = performance.now();
+  let n = 0;
+  const step = () => {
+    if (lastInput > start) return;
+    if (Math.abs(el.getBoundingClientRect().top - parseFloat(getComputedStyle(el).scrollMarginTop)) > 2) el.scrollIntoView();
+    if (++n < 20) requestAnimationFrame(step);
+  };
+  step();
+  return true;
+}
+
 function FormulaImg({ pdf, page, f, scale, onLocate }: { pdf: Pdf; page: number; f: Formula; scale: number; onLocate: () => void }) {
   const ref = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
@@ -69,6 +88,31 @@ function FormulaImg({ pdf, page, f, scale, onLocate }: { pdf: Pdf; page: number;
     </button>
   );
 }
+
+/**
+ * One page of the scroll view: each original paragraph beside its translation (stacked on a phone). Memoized: the page in
+ * view changes while scrolling and must not redraw every page of the book.
+ */
+const FlowPage = memo(function FlowPage({ p, label, pg, ko, q, notes, busy, act }: { p: number; label: string; pg: Page; ko?: string; q: string; notes: Note[]; busy: boolean; act: RefObject<(p: number) => void> }) {
+  const paras = pg.text ? pg.text.split('\n\n') : [], kr = ko ? ko.split(/\n{2,}/) : [], korean = isKorean(pg.text);
+  const marks = notes.filter((n) => n.page === p).map((n) => n.text);
+  const src = (t: string, i: number) => <p key={i} className="src" lang={korean ? 'ko' : 'en'}><Highlight text={t} q={q} marks={marks} /></p>;
+  return (
+    <section id={`pg-${p}`} className="flow-page" data-page={p} aria-label={label}>
+      <h3 className="flow-head">{label}{pg.hidden.length > 0 && <span className="error"> · 숨은 글자 {pg.hidden.length}곳(AI에는 보내지 않음)</span>}</h3>
+      {!paras.length ? <p className="muted">이 장에서 글자를 찾지 못했습니다(그림만 있는 쪽일 수 있음). &lsquo;장씩 넘기기&rsquo;에서 원본 쪽 그림으로 보세요.</p>
+        : korean ? <div className="pair one">{paras.map(src)}</div>
+        : kr.length === paras.length ? paras.map((t, i) => <div key={i} className="pair">{src(t, i)}<p className="ko" lang="ko">{kr[i]}</p></div>)
+        : (
+          <div className="pair">
+            <div>{paras.map(src)}</div>
+            {ko ? <div lang="ko">{kr.map((t, i) => <p key={i} className="ko">{t}</p>)}</div>
+              : <div className="tr-btn"><button className="primary" onClick={() => act.current(p)} disabled={busy}>{p}장 해석하기</button></div>}
+          </div>
+        )}
+    </section>
+  );
+});
 
 export default function Reader() {
   const { id } = useParams<{ id: string }>();
@@ -87,6 +131,11 @@ export default function Reader() {
   const [query, setQuery] = useState('');
   const [auto, setAuto] = useState(false);
   const [tr, setTr] = useState<string | null>(null);
+  const [flow, setFlow] = useState<'page' | 'scroll'>('page'); // turn page by page, or scroll through the book
+  const [trs, setTrs] = useState<Record<number, string> | null>(null); // the scroll view's saved translations, by page
+  const [sums, setSums] = useState<Record<string, string>>({}); // saved summaries by range 'a-b'
+  const [outline, setOutline] = useState<{ page: number; title: string }[] | null>(null); // the PDF's chapters; null: not read yet
+  const flowAct = useRef<(p: number) => void>(() => {}); // the scroll view's 'N장 해석하기'
   const [trRange, setTrRange] = useState({ from: 1, to: 1 });
   const [price, setPrice] = useState<Price>();
   useEffect(() => { getStatus().then((s) => setPrice(s.translatePrice)); }, []);
@@ -111,6 +160,8 @@ export default function Reader() {
     try { setWidths(JSON.parse(localStorage.getItem('columnWidths') ?? '{}')); } catch { /* none saved */ }
     const f = Number(localStorage.getItem('fontSize'));
     if (f >= FS_MIN && f <= FS_MAX) setFs(f);
+    setFlow(localStorage.getItem('flow') === 'scroll' ? 'scroll' : 'page');
+    setOutline(null);
   }, [id]);
   const stopRef = useRef(false);
   const [bulk, setBulk] = useState(false);
@@ -126,6 +177,7 @@ export default function Reader() {
   const ocrRun = useRef<{ stop: boolean } | null>(null); // the OCR run in progress; a new run or leaving the book stops it
   const bookRef = useRef<Book | null>(null);
   const [sel, setSel] = useState('');
+  const [selPage, setSelPage] = useState(1); // the page the selection is on (the scroll view shows many)
   const [explain, setExplain] = useState<{ src: string; text: string } | null>(null);
   const [sheet, setSheet] = useState<{ w: number; h: number } | null>(null); // the drawn page's size in PDF units
   const [noFile, setNoFile] = useState(false); // a book brought by a backup file, before its PDF is added
@@ -145,7 +197,7 @@ export default function Reader() {
     const p = Math.min(book.pageCount, Math.max(1, Math.round(n) || 1));
     setPage(p);
     setJump(String(p));
-    window.scrollTo({ top: 0 });
+    if (!(p > 1 && scrollToPage(p))) window.scrollTo({ top: 0 }); // the scroll view: to that page
   }, [book]);
 
   // Two numbers for a page: its place in the file ("12장", counted 1…pageCount) and the number printed in the book ("책 5쪽").
@@ -230,13 +282,39 @@ export default function Reader() {
     if (!book) return;
     localStorage.setItem(`last:${id}`, String(page));
     history.replaceState(null, '', `?p=${page}${query ? `&q=${encodeURIComponent(query)}` : ''}`);
-    setTr(null); setErr(''); setSel(''); setSpot(null);
+    setTr(null); setErr(''); setSpot(null);
+    if (flow === 'page') setSel(''); // the scroll view keeps a selection while the page in view changes
+    let alive = true, timer = 0;
     get<string>('cache', `${id}:tr:${page}`).then((t) => {
+      if (!alive) return; // the reader already moved on
       if (t) setTr(untag(t));
-      else if (auto && book.pages[page - 1].text && !isKorean(book.pages[page - 1].text)) translate();
+      else if (auto && book.pages[page - 1].text && !isKorean(book.pages[page - 1].text)) {
+        if (flow === 'scroll') timer = window.setTimeout(translate, 1500); // only a page the reader stops at, not each one scrolled past
+        else translate();
+      }
     });
+    return () => { alive = false; clearTimeout(timer); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [book, page]);
+
+  // The scroll view: every saved translation and summary of this book, and the PDF's own chapters for the summary parts.
+  useEffect(() => {
+    if (flow !== 'scroll') return;
+    cacheEntries(id).then((es) => {
+      const t: Record<number, string> = {}, s: Record<string, string> = {};
+      for (const [k, v] of es) {
+        const m = k.slice(id.length + 1).match(/^(tr|sum):(\d+(?:-\d+)?)$/);
+        if (m?.[1] === 'tr') t[Number(m[2])] = untag(v as string);
+        else if (m) s[m[2]] = v as string;
+      }
+      setTrs(t); setSums(s);
+    });
+  }, [flow, id]);
+  useEffect(() => {
+    if (flow !== 'scroll' || outline || !book) return;
+    if (book.kind === 'hwp' || noFile) setOutline([]);
+    else if (pdf) import('@/lib/pdf').then(({ chapters }) => chapters(pdf)).then(setOutline, () => setOutline([]));
+  }, [flow, pdf, book, noFile, outline]);
 
   // Display formulas of this page, found again in its text layer (a quick read; nothing is stored).
   useEffect(() => {
@@ -320,11 +398,34 @@ export default function Reader() {
       const s = getSelection();
       const t = s?.toString().trim() ?? '';
       // Keep the last selection: tapping the button can clear it on touch screens.
-      if (s && t.length > 1 && t.length < 2000 && textRef.current?.contains(s.anchorNode)) setSel(t);
+      const n = s?.anchorNode, fp = (n instanceof Element ? n : n?.parentElement)?.closest('.flow .src')?.closest<HTMLElement>('[data-page]');
+      if (s && t.length > 1 && t.length < 2000 && (fp || textRef.current?.contains(n ?? null))) { setSel(t); setSelPage(fp ? Number(fp.dataset.page) : pageRef.current); }
     };
     document.addEventListener('selectionchange', onSel);
     return () => document.removeEventListener('selectionchange', onSel);
   }, []);
+
+  // The scroll view opens at the page being read; the page box follows the page at the top of the screen. It waits for the
+  // chapters too: summary cards coming in above that page later would push it down. The browser's own scroll restore
+  // (a reload) would move it again: the page in the address is the place.
+  const flowOn = !!book && flow === 'scroll' && tab === 'tr' && trs !== null && outline !== null;
+  useEffect(() => {
+    if (!flowOn) return;
+    history.scrollRestoration = 'manual';
+    if (pageRef.current > 1) scrollToPage(pageRef.current);
+    const onScroll = () => {
+      const y = Math.max(document.querySelector('.bar')?.getBoundingClientRect().bottom ?? 0, 56) + 24; // under the sticky header and a page's top edge (scroll-margin-top)
+      const p = Number(document.elementFromPoint(innerWidth / 2, y)?.closest<HTMLElement>('.flow-page')?.dataset.page);
+      if (p) { setPage(p); setJump(String(p)); }
+    };
+    const mark = () => { lastInput = performance.now(); }, inputs = ['wheel', 'touchstart', 'pointerdown', 'keydown'];
+    addEventListener('scroll', onScroll, { passive: true });
+    inputs.forEach((t) => addEventListener(t, mark, { capture: true, passive: true }));
+    return () => {
+      removeEventListener('scroll', onScroll); inputs.forEach((t) => removeEventListener(t, mark, { capture: true }));
+      history.scrollRestoration = 'auto'; scrollTo({ top: 0 });
+    };
+  }, [flowOn]);
 
   if (book === undefined) return <main className="wrap muted">불러오는 중…</main>;
   if (book === null) return <main className="wrap">책을 찾지 못했습니다. <Link href="/">서재로</Link></main>;
@@ -360,13 +461,13 @@ export default function Reader() {
   }
 
   function highlightSel() {
-    saveNotes([...notes, { at: Date.now(), page, text: sel }]);
+    saveNotes([...notes, { at: Date.now(), page: selPage, text: sel }]);
     clearSel();
     flash('형광펜으로 칠했습니다. \'메모\' 탭에서 메모를 붙이거나 Markdown으로 저장할 수 있습니다.');
   }
 
   function wordSel() {
-    const w = sel.replace(/\s+/g, ' ').trim(), sentence = sentenceAround(cur.text, w), p = page;
+    const w = sel.replace(/\s+/g, ' ').trim(), p = selPage, sentence = sentenceAround(book!.pages[p - 1].text, w);
     run('단어 뜻을 찾는 중…', async () => {
       const m = (await ai('word', { text: w, context: sentence }, onWait)).trim().split('\n')[0];
       saveWords([...words.filter((x) => x.word.toLowerCase() !== w.toLowerCase()), { at: Date.now(), page: p, word: w, meaning: m, sentence, box: 0, due: 0 }]);
@@ -406,15 +507,18 @@ export default function Reader() {
     return ai('translate', { text: sent, context: pageEdges(ps[p - 2]?.text, ps[p]?.text), glossary: glossaryFor(parseGlossary(g), text) }, onWait).then((t) => restore(untag(t)));
   }
 
-  function translate() {
-    const p = page;
+  function translate(p = page) {
     return run('해석하는 중…', async () => {
       const g = await ensureGlossary();
       setBusy('해석하는 중…');
-      const t = await translatePage(p, g);
-      await put('cache', `${id}:tr:${p}`, t);
-      if (pageRef.current === p) setTr(t); // ignore if the reader already moved on
+      await saveTr(p, await translatePage(p, g));
     });
+  }
+
+  async function saveTr(p: number, t: string) {
+    await put('cache', `${id}:tr:${p}`, t);
+    if (pageRef.current === p) setTr(t); // ignore if the reader already moved on
+    setTrs((s) => s && { ...s, [p]: t });
   }
 
   /** Translate a range page by page (cached pages are skipped), so the whole book can be read in Korean. */
@@ -436,9 +540,7 @@ export default function Reader() {
       for (const [i, p] of todo.entries()) {
         if (stopRef.current) break;
         setBusy(`해석하는 중… ${i + 1}/${todo.length}장 (${at(p)})`);
-        const t = await translatePage(p, g);
-        await put('cache', `${id}:tr:${p}`, t);
-        if (pageRef.current === p) setTr(t);
+        await saveTr(p, await translatePage(p, g));
         done++;
       }
       await showCollected(); // refreshes the collected view if it is open
@@ -468,10 +570,14 @@ export default function Reader() {
 
   function summarize(from: number, to: number) {
     const a = Math.max(1, Math.min(from, to)), b = Math.min(book!.pageCount, Math.max(from, to), a + MAX_SUMMARY_PAGES - 1);
-    return run('요약하는 중…', async () => {
-      const key = `${id}:sum:${a}-${b}`;
-      const cached = await get<string>('cache', key);
-      if (cached) { setSum({ from: a, to: b, text: cached }); return; }
+    return run('요약하는 중…', async () => setSum({ from: a, to: b, text: await summaryOf(a, b) }));
+  }
+
+  /** Pages a..b summarized, saved on this device; the 요약 tool and the scroll view's part summaries share them. */
+  async function summaryOf(a: number, b: number) {
+    const key = `${id}:sum:${a}-${b}`;
+    let text = await get<string>('cache', key);
+    if (!text) {
       const pages = book!.pages.slice(a - 1, b).map((p, i) => ({ n: a + i, text: p.text })).filter((p) => p.text);
       if (!pages.length) throw new Error('이 범위에는 글자가 없습니다.');
       const chunks = chunkPages(pages, 8000);
@@ -480,10 +586,12 @@ export default function Reader() {
         setBusy(`요약하는 중… ${i + 1}/${chunks.length}`);
         parts.push(await ai('summarize', { text: c }, onWait));
       }
-      const text = parts.length > 1 ? await ai('summarize', { text: parts.join('\n\n') }, onWait) : parts[0];
+      text = parts.length > 1 ? await ai('summarize', { text: parts.join('\n\n') }, onWait) : parts[0];
       await put('cache', key, text);
-      setSum({ from: a, to: b, text });
-    });
+    }
+    const t = text;
+    setSums((s) => ({ ...s, [`${a}-${b}`]: t }));
+    return t;
   }
 
   function askQuestion() {
@@ -576,6 +684,7 @@ export default function Reader() {
   }
 
   const citeLabel = (p: number, k?: number) => (k ? `#${k} ${p}장` : at(p));
+  flowAct.current = (p) => translate(p);
 
   function cite(p: number, k?: number) {
     const target = k ? askBooks[k - 1] : book;
@@ -627,7 +736,7 @@ export default function Reader() {
   function explainSel() {
     const src = sel;
     run('선택한 부분 해석 중…', async () => {
-      const text = await ai('explain', { text: src, context: cur.text }, onWait);
+      const text = await ai('explain', { text: src, context: book!.pages[selPage - 1].text }, onWait);
       setExplain({ src, text });
       setSel('');
     });
@@ -767,9 +876,16 @@ export default function Reader() {
               <summary title="볼 칸(원본 쪽·글자·해석)과 글자 크기">보기</summary>
               <div className="panel stack">
                 {reading && (
+                  <div className="tabs slim" role="group" aria-label="넘기는 방식">
+                    {([['page', '장씩 넘기기', '한 장씩 넘기며 원본 쪽 그림·수식 그림까지 보기'], ['scroll', '이어서 스크롤', '위아래로 이어서 읽기: 원서 문단 옆에 해석, 부분마다 요약']] as const).map(([v, label, title]) => (
+                      <button key={v} aria-pressed={flow === v} title={title} onClick={() => { setFlow(v); localStorage.setItem('flow', v); closeMenus(); }}>{label}</button>
+                    ))}
+                  </div>
+                )}
+                {reading && (
                   <div className="tabs slim" role="group" aria-label="보기 방식">
-                    {(Object.keys(LAYOUTS) as Lay[]).filter((v) => canImg || v === 'text' || v === 'ko').map((v) => (
-                      <button key={v} aria-pressed={lay === v} title={LAYOUTS[v].title} onClick={() => { setLay(v); localStorage.setItem('layout', v); closeMenus(); }}>{LAYOUTS[v].label}</button>
+                    {(Object.keys(LAYOUTS) as Lay[]).filter((v) => (flow === 'scroll' ? v === 'text' || v === 'ko' : canImg || v === 'text' || v === 'ko')).map((v) => (
+                      <button key={v} aria-pressed={lay === v || (flow === 'scroll' && v === 'text' && lay !== 'ko')} title={LAYOUTS[v].title} onClick={() => { setLay(v); localStorage.setItem('layout', v); closeMenus(); }}>{LAYOUTS[v].label}</button>
                     ))}
                   </div>
                 )}
@@ -803,6 +919,23 @@ export default function Reader() {
         </div>
         {skipped && <p className="muted skipped" role="status">{skipped}</p>}
 
+        {flow === 'scroll' && reading ? !flowOn ? <p className="muted">불러오는 중…</p> : (
+          // shortcut: every page is in the page (off-screen ones are not drawn: content-visibility); window it if very long books feel slow
+          <div className={`flow${lay === 'ko' ? ' ko-only' : ''}`} style={{ '--fs': `${fs}px` } as CSSProperties}>
+            <p className="muted">원서 문단마다 해석이 붙고, {outline!.length ? 'PDF 목차의 단원' : '10장'}마다 요약 칸이 있습니다(누를 때만 AI). 원본 쪽·수식 그림은 &lsquo;장씩 넘기기&rsquo;에서.</p>
+            {/* one flat list of cards and pages */}
+            {sections(book.pageCount, outline!).flatMap((s) => [
+              <aside key={`s${s.from}-${s.to}`} className="card sec-sum" aria-label={`${s.from}–${s.to}장 요약`}>
+                <strong>요약{s.title && ` · ${s.title}`} <span className="muted">({s.from === s.to ? `${s.from}장` : `${s.from}–${s.to}장`})</span></strong>
+                {sums[`${s.from}-${s.to}`] ? <Rich text={sums[`${s.from}-${s.to}`]} onCite={cite} label={citeLabel} />
+                  : <button onClick={() => run('요약하는 중…', async () => { await summaryOf(s.from, s.to); })} disabled={!!busy}>이 부분 요약 보기</button>}
+              </aside>,
+              ...Array.from({ length: s.to - s.from + 1 }, (_, i) => s.from + i).map((p) => (
+                <FlowPage key={p} p={p} label={at(p)} pg={book.pages[p - 1]} ko={trs![p]} q={query} notes={notes} busy={!!busy} act={flowAct} />
+              )),
+            ])}
+          </div>
+        ) : (
         <div className={`reader${aligned ? ' aligned' : ''}${colKey === 'ko' ? ' narrow' : ''}`} data-mode={reading ? 'read' : 'tool'} style={readerStyle} ref={readerRef}>
           {showImg && <div className="col-head img" style={colOf('img')}><strong>원본 쪽</strong>{viewToggle}</div>}
           {textView && (
@@ -843,7 +976,7 @@ export default function Reader() {
             <>
               <div className="col-head ko" style={colOf('ko')}>
                 <strong>해석</strong>
-                {tr && <button className="slim" onClick={translate} disabled={!!busy}>다시 해석</button>}
+                {tr && <button className="slim" onClick={() => translate()} disabled={!!busy}>다시 해석</button>}
                 {lost > 0 && <p className="note" role="status">수식 {lost}개는 해석문에 원본 그림으로 넣지 못해 AI가 쓴 글자로 보입니다. &lsquo;다시 해석&rsquo;을 누르면 원본 그림으로 맞춥니다.</p>}
               </div>
               {tr ? (
@@ -853,7 +986,7 @@ export default function Reader() {
                 </div>
               ) : (
                 <div className="translation empty" style={colOf('ko')}>
-                  <button className="primary" onClick={translate} disabled={!!busy || !cur.text}>{page}장 해석하기</button>
+                  <button className="primary" onClick={() => translate()} disabled={!!busy || !cur.text}>{page}장 해석하기</button>
                   {kind && <p className="muted">이 장은 {PAGE_KIND_LABEL[kind]}(으)로 보여 범위 해석에서는 건너뜁니다. 필요하면 이 버튼으로 해석하세요.</p>}
                   <p className="muted">{cur.text ? '한 번 해석한 장은 저장되어 다시 열 때 바로 보입니다.' : '이 장에는 해석할 글자가 없습니다.'}</p>
                 </div>
@@ -1031,15 +1164,16 @@ export default function Reader() {
               {/* a phone shows one column (no lines between columns to drag) */}
               <span className="on-wide">장 넘기기: 빈 곳을 좌우로 끌기, 키보드 ←→, 오른쪽 아래 ◀ ▶. 칸 사이 세로줄을 끌면 칸 너비가 바뀝니다(기기에 저장). </span>
               <span className="on-phone">장 넘기기: 화면을 옆으로 밀거나 오른쪽 아래 ◀ ▶. </span>
-              위 &lsquo;보기&rsquo;에서 원본 쪽·글자·해석 중 볼 것과 글자 크기를, &lsquo;해석 설정&rsquo;에서 여러 장 해석과 AI를 고릅니다.{textView && paras.length > 0 && ' 원서의 단어나 문장을 드래그해서 고르면 해석·인용 복사·형광펜·단어장 버튼이 나옵니다.'}{fm && ' 수식은 원본 쪽에서 잘라 온 그림(‘원본’ 표시)이고, 해석문에도 AI가 쓴 글자 대신 같은 그림을 넣습니다. 그림을 누르면 원본 쪽에서 위치를 보여 줍니다.'}</p>
+              위 &lsquo;보기&rsquo;에서 원본 쪽·글자·해석 중 볼 것, 이어서 스크롤, 글자 크기를, &lsquo;해석 설정&rsquo;에서 여러 장 해석과 AI를 고릅니다.{textView && paras.length > 0 && ' 원서의 단어나 문장을 드래그해서 고르면 해석·인용 복사·형광펜·단어장 버튼이 나옵니다.'}{fm && ' 수식은 원본 쪽에서 잘라 온 그림(‘원본’ 표시)이고, 해석문에도 AI가 쓴 글자 대신 같은 그림을 넣습니다. 그림을 누르면 원본 쪽에서 위치를 보여 줍니다.'}</p>
           </div>
         </div>
+        )}
       </main>
 
       {sel && !explain && (
         <div className="selbar" role="toolbar" aria-label="선택한 부분" onMouseDown={(e) => e.preventDefault()}>
           <button className="primary" onClick={explainSel} disabled={!!busy}>선택한 부분 해석: &ldquo;{sel.length > 30 ? sel.slice(0, 30) + "…" : sel}&rdquo;</button>
-          <button onClick={() => copyQuote(sel, page)}>인용 복사</button>
+          <button onClick={() => copyQuote(sel, selPage)}>인용 복사</button>
           <button onClick={highlightSel}>형광펜</button>
           {sel.length <= 60 && sel.trim().split(/\s+/).length <= 6 && <button onClick={wordSel} disabled={!!busy}>단어장</button>}
         </div>
