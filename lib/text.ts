@@ -61,8 +61,12 @@ export function formulaBlocks(lines: Line[]): Formula[] {
   const ls = lines.filter((l) => l.text.trim());
   const near = (a: Line, b: Line) => Math.abs(a.y - b.y) <= 3 * Math.max(a.h, b.h);
   const math = ls.map((l) => isMathLine(l.text));
-  const tag = (i: number) => !math[i] && !/[A-Za-z]/.test(ls[i].text) && ls[i].text.trim().length <= 8; // "(3)", "2", "n=1"
-  const on = ls.map((l, i) => math[i] || (tag(i) && ((math[i - 1] && near(ls[i - 1], l)) || (math[i + 1] && near(ls[i + 1], l)))));
+  // A piece with no word: an equation number "(3)", a numerator "1", "−1", a brace part ⎧, a stray exponent. It goes with a
+  // formula line near it on the page, wherever the text layer put it in reading order; one with letters ("n", "dx") only
+  // when it also sits beside the formula, so the end of a sentence above it ("is 0.") stays text.
+  const piece = (l: Line) => !/[A-Za-z]{3,}|[가-힣]{2,}/.test(l.text) && l.text.replace(/\s+/g, '').length <= 8;
+  const beside = (m: Line, l: Line) => (l.x ?? 0) < (m.x1 ?? 0) + 4 * m.h && (l.x1 ?? 0) > (m.x ?? 0) - 4 * m.h;
+  const on = ls.map((l, i) => math[i] || (piece(l) && ls.some((m, j) => math[j] && near(m, l) && (!/[A-Za-z가-힣]/.test(l.text) || beside(m, l)))));
   const out: Formula[] = [];
   let prev: Line | null = null;
   ls.forEach((l, i) => {
@@ -91,22 +95,31 @@ function formulaSpans(p: string, formulas: { lines: string[] }[]): Span[] {
   let flat = '';
   for (let i = 0; i < p.length; i++) if (!/\s/.test(p[i])) { at.push(i); flat += p[i]; }
   const spans: Span[] = [];
+  const free = (s: number, e: number) => !spans.some((x) => s < x.e && x.s < e);
   formulas.forEach((f, k) => {
-    const mine: Span[] = [];
-    let from = 0, math = false, chars = 0;
-    for (const line of f.lines) {
-      const n = line.replace(/\s+/g, '');
-      if (n.length < 3) continue; // a lone "2" would match anywhere
-      const i = flat.indexOf(n, from);
-      if (i < 0) continue;
-      const s = at[i], e = at[i + n.length - 1] + 1;
-      if ([...spans, ...mine].some((x) => s < x.e && x.s < e)) continue;
-      mine.push({ s, e, f: k });
-      from = i + n.length;
-      math ||= isMathLine(line);
-      chars += n.length;
+    const ns = f.lines.map((l) => l.replace(/\s+/g, ''));
+    // The paragraph is nothing but a run of this formula's lines: the rest of it, or a piece cut into a paragraph of its own.
+    // shortcut: a paragraph that is only "1" also matches a numerator "1" of a formula on the same page; check where it sits if users report it
+    if (flat && ns.some((_, a) => { let run = ''; for (let b = a; b < ns.length && run.length < flat.length; b++) if ((run += ns[b]) === flat) return true; return false; })) {
+      if (free(at[0], at[at.length - 1] + 1)) spans.push({ s: at[0], e: at[at.length - 1] + 1, f: k });
+      return;
     }
-    if (math || chars === flat.length) spans.push(...mine);
+    const mine: Span[] = [];
+    let from = 0, math = false;
+    for (let j = 0; j < ns.length; j++) {
+      if (ns[j].length < 3) continue; // a lone "2" would match anywhere: short pieces only go with a line next to them
+      const line = f.lines[j];
+      let i = flat.indexOf(ns[j], from), e = i + ns[j].length;
+      if (i < 0) continue;
+      for (let b = j - 1; b >= 0 && ns[b].length < 3 && i - ns[b].length >= from && flat.startsWith(ns[b], i - ns[b].length); b--) i -= ns[b].length;
+      while (j + 1 < ns.length && ns[j + 1].length < 3 && flat.startsWith(ns[j + 1], e)) e += ns[++j].length;
+      const span = { s: at[i], e: at[e - 1] + 1, f: k };
+      if (!free(span.s, span.e) || mine.some((x) => span.s < x.e && x.s < span.e)) continue;
+      mine.push(span);
+      from = e;
+      math ||= isMathLine(line);
+    }
+    if (math) spans.push(...mine);
   });
   return spans.sort((a, b) => a.s - b.s);
 }

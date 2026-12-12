@@ -189,7 +189,8 @@ try {
 
   // Turning the page by dragging sideways on blank space; a mouse drag over text still selects it.
   const pageNo = () => page.getByLabel('파일 장 번호로 이동').inputValue();
-  const mouseDrag = async (x, y, dx) => { await page.mouse.move(x, y); await page.mouse.down(); await page.mouse.move(x + dx / 2, y, { steps: 4 }); await page.mouse.move(x + dx, y, { steps: 4 }); await page.mouse.up(); };
+  const mouseDrag = async (x, y, dx) => { await page.mouse.move(x, y); await page.mouse.down(); await page.mouse.move(x + dx / 2, y, { steps: 4 }); await page.mouse.move(x + dx, y, { steps: 4 }); await page.mouse.up();
+    await page.waitForFunction(() => !document.querySelector('.reader').getAnimations().length); }; // the page slides back (.15s): a drag during it could start on text
   const p0 = await page.locator('.original p').first().boundingBox();
   await mouseDrag(p0.x + 5, p0.y + 10, 200);
   assert.equal(await pageNo(), '1', 'dragging over text selects it instead');

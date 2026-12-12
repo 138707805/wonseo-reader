@@ -243,11 +243,36 @@ test('isMathLine: display formulas, not prose that mentions one', () => {
 
 test('formulaBlocks joins formula lines and their equation number into one box', () => {
   const l = (text: string, y: number, x = 72, x1 = 300) => ({ text, y, h: 10, x, x1, lo: y, hi: y + 10 });
-  const fs = formulaBlocks([l('because the energy of the body changes we can put', 760), l('H0 − E0 = K0 + C', 730, 150, 250), l('H1 − E1 = K1 + C', 715, 150, 250), l('(1)', 715, 500, 515), l('since C does not change during the emission of light.', 690), l('x = 10', 600)]);
+  const fs = formulaBlocks([l('because the energy of the body changes we can put', 760), l('to be 0.', 745, 72, 100), l('H0 − E0 = K0 + C', 730, 150, 250), l('H1 − E1 = K1 + C', 715, 150, 250), l('(1)', 715, 500, 515), l('since C does not change during the emission of light.', 690), l('x = 10', 600)]);
   assert.equal(fs.length, 2);
   assert.deepEqual(fs[0].lines, ['H0 − E0 = K0 + C', 'H1 − E1 = K1 + C', '(1)']);
   assert.deepEqual(fs[0].rect, [147, 712, 518, 743], 'padded by 0.3 line heights on every side');
   assert.deepEqual(fs[1].lines, ['x = 10'], 'far below: a separate formula');
+});
+
+test('a formula built from pieces (brace parts, a numerator, "−1") is one picture and leaves no stray pieces as text', () => {
+  // Einstein 1905: K0 − K1 = L{1/√(1 − (v/V)²) − 1} and K0 − K1 = L/V² · v²/2: each piece is its own text line
+  const l = (text: string, y: number, x: number, x1: number, h = 10) => ({ text, y, h, x, x1, lo: y, hi: y + h });
+  const lines = [l('The two differences in the form H − E have simple physical meanings, so the difference is C.', 560, 72, 520, 11),
+    l('because C does not change during the emission of light. So we get:', 545, 72, 400, 11),
+    l('K0 − K1 = L', 510, 200, 262), l('⎧', 520, 263, 269, 12), l('⎨', 508, 263, 269, 12), l('⎩', 496, 263, 269, 12), l('1', 520, 300, 305, 8),
+    l('√1 − (v/V)2', 498, 276, 332), l('"', 506, 333, 336, 6), l('− 1', 510, 338, 352), l('⎫', 520, 354, 360, 12), l('⎬', 508, 354, 360, 12), l('⎭', 496, 354, 360, 12),
+    l('The kinetic energy of the body in relation to (ξ, η, ζ) decreases as a result of the emission', 470, 72, 520, 11),
+    l('of light. Neglecting fourth and higher order magnitudes we can put:', 456, 72, 420, 11),
+    l('L', 432, 300, 306, 9), l('K0 − K1 =', 425, 250, 290), l('V2', 417, 298, 310, 9), l("LV''", 424, 312, 330, 8), l('n', 414, 320, 325, 6),
+    l('From this equation it directly follows that the mass diminishes.', 390, 72, 450, 11)];
+  const fs = formulaBlocks(columnOrder(lines));
+  assert.equal(fs.length, 2);
+  assert.deepEqual(fs[0].lines, ['K0 − K1 = L', '⎧', '⎨', '⎩', '1', '√1 − (v/V)2', '"', '− 1', '⎫', '⎬', '⎭']);
+  assert.deepEqual(fs[0].rect, [197, 492.4, 363.6, 535.6], 'the picture takes in both braces');
+  assert.deepEqual(fs[1].lines, ['L', 'K0 − K1 =', 'V2', "LV''", 'n']);
+  const page = toParagraphs(columnOrder(lines)), paras = page.split('\n\n');
+  const shown = withFormulas(paras, fs).map((ps) => ps.map((x) => (typeof x === 'number' ? x : x.trim())).filter((x) => x !== ''));
+  assert.deepEqual(shown.flat(), ['The two differences in the form H − E have simple physical meanings, so the difference is C. because C does not change during the emission of light. So we get:',
+    0, 'The kinetic energy of the body in relation to (ξ, η, ζ) decreases as a result of the emission of light. Neglecting fourth and higher order magnitudes we can put:',
+    1, 'From this equation it directly follows that the mass diminishes.'], `no piece is left as text: ${JSON.stringify(paras)}`);
+  const sent = protectFormulas(page, fs).text;
+  assert.ok(!/[⎧⎨⎩⎫⎬⎭"]|− 1|LV/.test(sent) && sent.includes('⟦F1⟧') && sent.includes('⟦F2⟧'), sent);
 });
 
 test('withFormulas puts each formula once where its text was, in the original and in a translation', () => {
