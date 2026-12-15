@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { toParagraphs, inkContrast, hiddenReason, searchPages, rankPages, chunkPages, sections, stripZeroWidth, isKorean, questionWords, edgeRepeats, translateEstimate, fmtTokens, fmtUsd, splitQuiz, bestSentence, ocrText, needsOcr, brokenText, pageNumberIn, detectPageNumbers, fileForPrinted, printedLabel, columnOrder, pageKind, parseGlossary, glossaryFor, glossarySample, pageEdges, groupLines, isMathLine, formulaBlocks, joinFormulas, withFormulas, protectFormulas, untag } from './text.ts';
+import { toParagraphs, inkContrast, hiddenReason, searchPages, rankPages, chunkPages, sections, stripZeroWidth, isKorean, questionWords, edgeRepeats, translateEstimate, fmtTokens, fmtUsd, splitQuiz, bestSentence, ocrText, needsOcr, brokenText, pageNumberIn, detectPageNumbers, fileForPrinted, printedLabel, columnOrder, pageKind, parseGlossary, glossaryFor, glossarySample, pageEdges, groupLines, isMathLine, formulaBlocks, joinFormulas, withFormulas, protectFormulas, untag, richParts } from './text.ts';
 
 test('toParagraphs splits on big gaps and re-joins hyphens', () => {
   const out = toParagraphs([
@@ -348,4 +348,12 @@ test('protectFormulas sends a marker instead of each formula and puts the formul
 
 test('untag drops a stray translation tag', () => {
   assert.equal(untag('<translation> 물체의 관성은 그 에너지 함량에 의존하는가?\n\n1) A. Einstein'), '물체의 관성은 그 에너지 함량에 의존하는가?\n\n1) A. Einstein');
+});
+
+test('richParts: citations in any bracket the models use, several in one, bold kept', () => {
+  assert.deepEqual(richParts('세포질에서 진행【p.2】. **핵심** [p.3, p.5]; [#2 p.1] 끝 [참고] [p.x]'), [
+    '세포질에서 진행', { cites: [{ page: 2 }] }, '. ', { bold: '핵심' }, ' ', { cites: [{ page: 3 }, { page: 5 }] }, '; ',
+    { cites: [{ page: 1, book: 2 }] }, ' 끝 [참고] [p.x]',
+  ]);
+  assert.deepEqual(richParts('[p.1][참고]**'), [{ cites: [{ page: 1 }] }, '[참고]**']);
 });

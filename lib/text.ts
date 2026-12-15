@@ -677,3 +677,22 @@ export function pageEdges(prev = '', next = ''): string {
   const head = next.trim().split(/\n{2,}/)[0]?.slice(0, 300) ?? '';
   return [tail && `[end of the previous page] ${tail}`, head && `[start of the next page] ${head}`].filter(Boolean).join('\n');
 }
+
+const TAG = String.raw`(?:#\d+ )?p\.\s?\d+`;
+const CITES = new RegExp(String.raw`(\*\*[^*]+\*\*|[\[【［]${TAG}(?:\s*[,;]\s*${TAG})*[\]】］])`, 'g');
+export type RichPart = string | { bold: string } | { cites: { page: number; book?: number }[] };
+/**
+ * AI text cut into plain text, **bold** and page citations. Citations come as [p.12] or [#2 p.12] (as asked), but models also
+ * write 【p.12】 or several in one bracket, [p.3, p.5]; all of them become citations.
+ */
+export function richParts(text: string): RichPart[] {
+  // split with one capturing group: odd items are the matches, even items the text between them
+  return text.split(CITES).flatMap((part, i): RichPart[] => {
+    if (!part) return [];
+    if (i % 2 === 0) return [part];
+    if (!part.startsWith('**')) {
+      return [{ cites: part.slice(1, -1).split(/\s*[,;]\s*/).map((t) => { const m = /^(?:#(\d+) )?p\.\s?(\d+)$/.exec(t)!; return { page: Number(m[2]), ...(m[1] ? { book: Number(m[1]) } : {}) }; }) }];
+    }
+    return [{ bold: part.slice(2, -2) }];
+  });
+}

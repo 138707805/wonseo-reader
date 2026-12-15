@@ -1,24 +1,19 @@
 'use client';
 import { Fragment } from 'react';
+import { richParts } from '@/lib/text';
 
-/** AI text with **bold** and clickable page citations like [p.12] or [#2 p.12]. */
+/** AI text with **bold** and clickable page citations like [p.12] or [#2 p.12] (lib/text.ts richParts). */
 /** label: how a citation reads on screen (the AI writes file pages as p.N); by default as written. */
 export function Rich({ text, onCite, label }: { text: string; onCite: (page: number, book?: number) => void; label?: (page: number, book?: number) => string }) {
-  const parts = text.split(/(\*\*[^*]+\*\*|\[(?:#\d+ )?p\.\s?\d+\])/g);
   return (
     <div className="rich">
-      {parts.map((part, i) => {
-        const cite = part.match(/^\[(?:#(\d+) )?p\.\s?(\d+)\]$/);
-        if (cite) {
-          return (
-            <button key={i} type="button" className="link" onClick={() => onCite(Number(cite[2]), cite[1] ? Number(cite[1]) : undefined)}>
-              {label ? `[${label(Number(cite[2]), cite[1] ? Number(cite[1]) : undefined)}]` : part}
-            </button>
-          );
-        }
-        if (part.startsWith('**') && part.endsWith('**')) return <strong key={i}>{part.slice(2, -2)}</strong>;
-        return <Fragment key={i}>{part}</Fragment>;
-      })}
+      {richParts(text).map((part, i) => typeof part === 'string' ? <Fragment key={i}>{part}</Fragment>
+        : 'bold' in part ? <strong key={i}>{part.bold}</strong>
+        : part.cites.map((c, j) => (
+          <button key={`${i}.${j}`} type="button" className="link" onClick={() => onCite(c.page, c.book)}>
+            [{label ? label(c.page, c.book) : `${c.book ? `#${c.book} ` : ''}p.${c.page}`}]
+          </button>
+        )))}
     </div>
   );
 }
