@@ -347,7 +347,28 @@ try {
   await page.locator('.toast', { hasText: 'Claude 사용량을 다 써서' }).waitFor(); // said where it is seen: the engine picker is in a closed menu
   const askBody = sent.find((b) => b.task === 'ask');
   assert.match(askBody.text, /\[#1 p\.2\]/);
+  assert.match(askBody.text, /^\[#1 p\.1\]\nCells are the basic unit/, 'the page being read goes first');
+  // A follow-up in the same conversation (Enter sends): the earlier question and answer go along, so "그건" can be understood.
+  await page.getByLabel('이 책', { exact: true }).check();
+  await page.getByLabel('질문').fill('그건 어디서 일어나?');
+  await page.getByLabel('질문').press('Enter');
+  await page.locator('.chat-turn').nth(1).waitFor();
+  const follow = sent.findLast((b) => b.task === 'ask');
+  assert.match(follow.text, /^\[p\.1\]\nCells are the basic unit/);
+  assert.match(follow.context, /^이전 질문: 광합성이 뭐야\?\n이전 답: 광합성은 빛을/);
+  assert.match(sent.findLast((b) => b.task === 'keywords').question, /^광합성이 뭐야\?\n그건 어디서 일어나\?$/, 'keywords know what "그건" is');
+  assert.equal(await page.getByLabel('질문').inputValue(), '', 'the box is emptied for the next question');
   if (shots) await page.screenshot({ path: join(shots, '3-ask.png') });
+
+  // Ask about a picked passage: it goes along as the passage the student means.
+  await page.locator('.original p').first().selectText();
+  await page.getByRole('button', { name: '이 부분 질문' }).click();
+  await page.getByText(/고른 부분\(1장\)에 대해/).waitFor();
+  await page.getByLabel('질문').fill('이 문장은 무슨 뜻이야?');
+  await page.getByRole('button', { name: '질문하기' }).click();
+  await page.locator('.chat-turn').nth(2).waitFor();
+  assert.match(sent.findLast((b) => b.task === 'ask').context, /^학생이 고른 부분 \[p\.1\]: "Cells are the basic unit of life/);
+  assert.equal(await page.getByText(/고른 부분\(1장\)에 대해/).count(), 0, 'the passage is used once');
 
   // Explain a selection.
   await page.locator('.original p').first().selectText();
@@ -498,7 +519,8 @@ try {
 
   await page.getByRole('button', { name: '[#2 1장]' }).count(); // still harmless if tab changed
   await page.getByRole('tab', { name: '질문' }).click();
-  await page.getByRole('button', { name: '[#2 1장]' }).click();
+  assert.equal(await page.locator('.chat-turn').count(), 3, 'the conversation is kept with the book');
+  await page.locator('.chat-turn').first().getByRole('button', { name: '[#2 1장]' }).click(); // the question asked across the library
   await page.getByText('Opportunity cost is the value').waitFor();
 
   // All of it is kept in this browser.

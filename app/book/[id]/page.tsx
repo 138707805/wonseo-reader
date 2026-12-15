@@ -17,6 +17,8 @@ import { saveFile } from '@/lib/save';
 
 type Tab = 'tr' | 'sum' | 'ask' | 'quiz' | 'find' | 'notes' | 'cite' | 'glossary' | 'hidden' | 'all';
 type QuizItem = { q: string; pages: number[]; sentence: string; answer?: string; err?: string };
+/** One question and answer of the book conversation (cache `chat`); books: what #1, #2 … meant when asked across the library. */
+type Turn = { q: string; a: string; at: number; page: number; books?: { id: string; title: string }[] };
 const MAX_SUMMARY_PAGES = 60;
 const MAX_QUIZ = 20;
 const MAX_TRANSLATE_PAGES = 50; // one run; the free engine allows 100 requests per IP per day
@@ -201,6 +203,7 @@ export default function Reader() {
     get<Meta>('cache', `${id}:meta`).then((m) => setMeta(m ?? null));
     get<Note[]>('cache', `${id}:notes`).then((n) => setNotes(n ?? []));
     get<Word[]>('cache', `${id}:vocab`).then((w) => setWords(w ?? []));
+    get<Turn[]>('cache', `${id}:chat`).then((c) => setChat(c ?? []));
   }, [id, synced]);
   useEffect(() => {
     setCiteStyle((localStorage.getItem('citeStyle') as Style) || 'apa');
@@ -217,8 +220,10 @@ export default function Reader() {
   const [busy, setBusy] = useState('');
   const [err, setErr] = useState('');
   const [sum, setSum] = useState({ from: 1, to: 1, text: '' });
-  const [ask, setAsk] = useState({ q: '', scope: 'book' as 'book' | 'all', text: '' });
-  const [askBooks, setAskBooks] = useState<Book[]>([]);
+  const [ask, setAsk] = useState({ q: '', scope: 'book' as 'book' | 'all' });
+  const [chat, setChat] = useState<Turn[]>([]);
+  const [askSel, setAskSel] = useState<{ text: string; page: number } | null>(null); // a passage picked with '이 부분 질문'
+  const askRef = useRef<HTMLTextAreaElement>(null);
   const [quizText, setQuizText] = useState('');
   const [quiz, setQuiz] = useState<QuizItem[]>([]);
   const [quizAi, setQuizAi] = useState(true);
@@ -670,22 +675,45 @@ export default function Reader() {
     return t;
   }
 
+  /**
+   * A conversation with the book: each question goes to the AI with the page being read (or the picked passage's page) first,
+   * up to 4 related pages found by keywords, and in <context> the picked passage, the last 3 questions and answers (so
+   * "그건 왜?" works) and the PDF's table of contents. The answer cites pages, which open on a click.
+   */
   function askQuestion() {
     const q = ask.q.trim();
-    if (!q) return;
+    if (!q || !book || busy) return;
+    const quote = askSel;
     return run('책에서 관련 부분을 찾는 중…', async () => {
+      const across = ask.scope === 'all';
       // #1 is always the open book, then the rest by title, so citations stay predictable.
-      const others = ask.scope === 'all' ? (await all<Book>('books')).filter((b) => b.id !== id).sort((a, b) => a.title.localeCompare(b.title)) : [];
-      const books = [book!, ...others];
-      setAskBooks(books);
-      const kws = (await ai('keywords', { question: q }, onWait)).split(/[,\n]/);
+      const others = across ? (await all<Book>('books')).filter((b) => b.id !== id).sort((a, b) => a.title.localeCompare(b.title)) : [];
+      const books = [book, ...others];
+      const prev = chat.slice(-3);
+      const kws = (await ai('keywords', { question: [prev.at(-1)?.q, quote?.text.slice(0, 300), q].filter(Boolean).join('\n') }, onWait)).split(/[,\n]/);
       kws.push(...questionWords(q));
-      const flat = books.flatMap((b, k) => b.pages.map((p, i) => ({ tag: ask.scope === 'all' ? `#${k + 1} p.${i + 1}` : `p.${i + 1}`, text: p.text })));
-      const top = rankPages(flat.map((f) => f.text), kws, 5);
-      if (!top.length) throw new Error('관련 부분을 찾지 못했습니다. 책에 나오는 낱말로 다시 물어보세요.');
+      const tag = (k: number, p: number) => (across ? `#${k + 1} p.${p}` : `p.${p}`);
+      const flat = books.flatMap((b, k) => b.pages.map((pg, i) => ({ tag: tag(k, i + 1), text: pg.text })));
+      const here = quote?.page ?? page;
+      const top = rankPages(flat.map((f) => f.text), kws, 5).filter((i) => i !== here - 1).slice(0, 4); // flat index here - 1 = this page
+      const text = [{ tag: tag(0, here), text: book.pages[here - 1].text }, ...top.map((i) => flat[i])].map((f) => `[${f.tag}]\n${f.text.slice(0, 3500)}`).join('\n\n');
+      let toc = outline;
+      if (!toc) {
+        toc = pdf && book.kind !== 'hwp' ? await import('@/lib/pdf').then(({ chapters }) => chapters(pdf)).catch(() => []) : [];
+        setOutline(toc);
+      }
+      const context = [ // the server keeps the first 4000 characters: most needed first
+        quote && `학생이 고른 부분 [${tag(0, quote.page)}]: "${quote.text.slice(0, 1200)}"`,
+        ...prev.map((t) => `이전 질문: ${t.q}\n이전 답: ${t.a.slice(0, 700)}`),
+        toc.length > 0 && `목차: ${toc.map((c) => `${c.title} [${tag(0, c.page)}]`).join(' · ')}`,
+      ].filter(Boolean).join('\n\n');
       setBusy('답을 쓰는 중…');
-      const text = await ai('ask', { question: q, text: top.map((i) => `[${flat[i].tag}]\n${flat[i].text.slice(0, 3500)}`).join('\n\n') }, onWait);
-      setAsk((s) => ({ ...s, text }));
+      const a = await ai('ask', { question: q, context, text }, onWait);
+      const next = [...chat, { q, a, at: Date.now(), page: here, ...(across ? { books: books.map((b) => ({ id: b.id, title: b.title })) } : {}) }].slice(-30);
+      setChat(next);
+      setAsk((s) => ({ ...s, q: '' }));
+      setAskSel(null);
+      await put('cache', `${id}:chat`, next);
     });
   }
 
@@ -762,8 +790,8 @@ export default function Reader() {
   const citeLabel = (p: number, k?: number) => (k ? `#${k} ${p}장` : at(p));
   flowAct.current = (p) => translate(p);
 
-  function cite(p: number, k?: number) {
-    const target = k ? askBooks[k - 1] : book;
+  function cite(p: number, k?: number, books?: Turn['books']) {
+    const target = k ? books?.[k - 1] : undefined;
     if (target && target.id !== id) router.push(`/book/${target.id}?p=${p}`);
     else openPage(p);
   }
@@ -1115,21 +1143,42 @@ export default function Reader() {
             )}
 
             {tab === 'ask' && (
-              <form className="stack" onSubmit={(e) => { e.preventDefault(); askQuestion(); }}>
-                <textarea rows={3} style={{ width: '100%' }} placeholder="예: 3장에서 저자가 말하는 핵심 주장은? / 'opportunity cost'의 정의는?" value={ask.q} onChange={(e) => setAsk({ ...ask, q: e.target.value })} aria-label="질문" />
-                <div className="row">
-                  <label className="row"><input type="radio" checked={ask.scope === 'book'} onChange={() => setAsk({ ...ask, scope: 'book' })} /> 이 책</label>
-                  <label className="row"><input type="radio" checked={ask.scope === 'all'} onChange={() => setAsk({ ...ask, scope: 'all' })} /> 서재의 모든 책</label>
-                  <button className="primary" disabled={!!busy || !ask.q.trim()}>질문하기</button>
-                </div>
-                <p className="muted">책에서 관련 쪽을 찾아 그 내용만으로 답합니다. 답의 [12장 · 책 5쪽] 같은 표시를 누르면 그 장으로 갑니다.</p>
-                {ask.text && (
-                  <div className="card">
-                    <Rich text={ask.text} onCite={cite} label={citeLabel} />
-                    {askBooks.length > 1 && <p className="muted">{askBooks.map((b, k) => `#${k + 1} ${b.title}`).join(' · ')}</p>}
-                  </div>
+              <div className="stack">
+                {chat.length === 0 && (
+                  <p className="muted">
+                    이 책에 대해 묻고 이어서 대화하세요 — 내용(정의·주장·근거), 맥락(왜 이런 말을 하는지, 앞뒤와 어떻게 이어지는지), 지금 읽는 장의 뜻.
+                    지금 읽는 장, 관련 장 몇 개, 목차, 앞의 대화를 함께 AI에 보냅니다. 원서를 드래그해 고르고 &lsquo;이 부분 질문&rsquo;을 누르면 그 부분에 대해 묻습니다.
+                    책에 없는 배경 설명은 &lsquo;(책 밖의 일반 지식)&rsquo;으로 따로 표시됩니다.
+                  </p>
                 )}
-              </form>
+                {chat.map((t) => (
+                  <div key={t.at} className="stack chat-turn">
+                    <p className="chat-q"><strong>질문</strong> {t.q}</p>
+                    <div className="card">
+                      <Rich text={t.a} onCite={(p, k) => cite(p, k, t.books)} label={citeLabel} />
+                      {t.books && t.books.length > 1 && <p className="muted">{t.books.map((b, k) => `#${k + 1} ${b.title}`).join(' · ')}</p>}
+                    </div>
+                  </div>
+                ))}
+                <form className="stack" onSubmit={(e) => { e.preventDefault(); askQuestion(); }}>
+                  {askSel && (
+                    <p className="row muted" style={{ margin: 0 }}>
+                      고른 부분({at(askSel.page)})에 대해: &ldquo;{askSel.text.length > 80 ? askSel.text.slice(0, 80) + '…' : askSel.text}&rdquo;
+                      <button type="button" className="link" onClick={() => setAskSel(null)}>빼기</button>
+                    </p>
+                  )}
+                  <textarea ref={askRef} rows={3} style={{ width: '100%' }} value={ask.q} onChange={(e) => setAsk({ ...ask, q: e.target.value })} aria-label="질문"
+                    placeholder={chat.length ? '이어서 묻기 (예: 그건 왜 그래? / 예를 들어 줘)' : "예: 이 장에서 저자가 말하려는 것은? / 앞에서 말한 내용과 어떻게 이어져? / 'opportunity cost'를 쉽게 설명해 줘"}
+                    onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); askQuestion(); } }} />
+                  <div className="row">
+                    <label className="row"><input type="radio" checked={ask.scope === 'book'} onChange={() => setAsk({ ...ask, scope: 'book' })} /> 이 책</label>
+                    <label className="row"><input type="radio" checked={ask.scope === 'all'} onChange={() => setAsk({ ...ask, scope: 'all' })} /> 서재의 모든 책</label>
+                    <button className="primary" disabled={!!busy || !ask.q.trim()}>질문하기</button>
+                    {chat.length > 0 && <button type="button" className="link" onClick={() => { if (confirm('이 책의 질문·답을 모두 지울까요?')) { setChat([]); put('cache', `${id}:chat`, []); } }}>대화 지우기</button>}
+                  </div>
+                  <p className="muted" style={{ margin: 0 }}>Enter로 보내기(줄바꿈은 Shift+Enter). 답의 [12장 · 책 5쪽] 같은 표시를 누르면 그 장으로 갑니다. 대화는 이 책에 저장됩니다.</p>
+                </form>
+              </div>
             )}
 
             {tab === 'quiz' && (
@@ -1249,6 +1298,7 @@ export default function Reader() {
       {sel && !explain && (
         <div className="selbar" role="toolbar" aria-label="선택한 부분" onMouseDown={(e) => e.preventDefault()}>
           <button className="primary" onClick={explainSel} disabled={!!busy}>선택한 부분 해석: &ldquo;{sel.length > 30 ? sel.slice(0, 30) + "…" : sel}&rdquo;</button>
+          <button onClick={() => { setAskSel({ text: sel, page: selPage }); setTab('ask'); setSel(''); setTimeout(() => askRef.current?.focus()); }}>이 부분 질문</button>
           <button onClick={() => copyQuote(sel, selPage)}>인용 복사</button>
           <button onClick={highlightSel}>형광펜</button>
           {sel.length <= 60 && sel.trim().split(/\s+/).length <= 6 && <button onClick={wordSel} disabled={!!busy}>단어장</button>}

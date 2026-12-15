@@ -113,8 +113,13 @@ const TASKS: Record<string, string> = {
     'The student asked a question (inside <question>) about a book that may be in English or Korean. Reply with only search keywords or short phrases likely to appear in the book, comma-separated: ' +
     'always 4-8 in English (translate Korean terms), then, if the question is in Korean, 2-4 in Korean.',
   ask:
-    'Answer the student\'s <question> in Korean using only the excerpts in <book>. Excerpts start with a tag like [p.12] or [#2 p.12]; cite the tags you used exactly as written, e.g. [p.12]. ' +
-    'If the excerpts do not contain the answer, say "책의 관련 부분에서 답을 찾지 못했습니다" and suggest what to search for.',
+    'You are a tutor talking with a student about the book they are reading. Answer the student\'s <question> in Korean. <book> holds excerpts, each starting ' +
+    'with a tag like [p.12] or [#2 p.12]; the first excerpt is the page the student is reading now. <context> may hold the passage the student picked, ' +
+    'the earlier questions and answers of this conversation (use them to understand follow-ups such as "그건 왜?"), and the table of contents. ' +
+    'Base the answer on the excerpts and cite the tags you used exactly as written, e.g. [p.12]. For questions about meaning and context (why the author ' +
+    'says something, how it connects to other parts, what a term means) explain from the excerpts; you may add brief general background the book does not ' +
+    'give, but put it in its own sentence marked "(책 밖의 일반 지식)" and never present it as what the book says. If the excerpts do not contain what the ' +
+    'question asks about the book, say "책의 관련 부분에서 답을 찾지 못했습니다" and suggest words to search for or pages to open.',
   quiz:
     'The student is solving a quiz about the book: <question> is one quiz question, maybe with answer choices. Using only the excerpts in <book> ' +
     '(each starts with a tag like [p.12]), reply in Korean in exactly three lines:\n' +

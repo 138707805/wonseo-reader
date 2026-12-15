@@ -19,7 +19,7 @@ export type SyncState = { busy: boolean; at?: number; sent: number; got: number;
 
 const CODE = 'syncCode';
 const ALPHA = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // 32 letters without look-alikes (I O 0 1)
-const LISTS = new Set(['notes', 'vocab']);
+const LISTS = new Set(['notes', 'vocab', 'chat']); // lists of items stamped with `at`, merged item by item
 const CHUNK = 50;
 
 export const getCode = () => (typeof localStorage === 'undefined' ? null : localStorage.getItem(CODE));

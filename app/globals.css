@@ -186,3 +186,5 @@ table.compare th, table.compare td { border: 1px solid var(--line); padding: 8px
 table.compare thead th { background: var(--card); }
 .papers { padding-left: 22px; }
 .papers li { margin: 0 0 10px; }
+.chat-q { margin: 0; padding: 8px 12px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; }
+.chat-q strong { margin-right: 6px; color: var(--accent); }
