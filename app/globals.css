@@ -46,8 +46,6 @@ mark { background: var(--mark); color: inherit; }
 .trbar .row { gap: 4px; }
 .skipped { margin: 0 0 8px; }
 .tabs.slim { gap: 2px; margin: 0; }
-.tabs.slim button { padding: 3px 10px; font-size: 14px; }
-button.slim { padding: 3px 10px; font-size: 14px; }
 .toolline { position: relative; display: flex; flex-wrap: wrap; align-items: center; column-gap: 12px; }
 .toolrow, .menus { gap: 2px; margin-bottom: 8px; }
 .toolline .toolrow { min-width: 0; max-width: 100%; flex-wrap: nowrap; }
@@ -55,7 +53,7 @@ button.slim { padding: 3px 10px; font-size: 14px; }
 .toolrow > [role=tablist] > :first-child { margin-right: 6px; font-weight: 600; }
 /* a menu: a button that opens a small panel over the page; it closes on a click outside or Esc */
 .menu { position: relative; }
-.menu > summary { list-style: none; cursor: pointer; user-select: none; white-space: nowrap; padding: 3px 10px; font-size: 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); }
+.menu > summary { list-style: none; cursor: pointer; user-select: none; white-space: nowrap; border: 1px solid var(--line); border-radius: 8px; background: var(--card); }
 .menu > summary::-webkit-details-marker { display: none; }
 .menu > summary::after { content: ' ▾'; color: var(--muted); }
 .menu[open] > summary { border-color: var(--accent); }
@@ -188,3 +186,18 @@ table.compare thead th { background: var(--card); }
 .papers li { margin: 0 0 10px; }
 .chat-q { margin: 0; padding: 8px 12px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; }
 .chat-q strong { margin-right: 6px; color: var(--accent); }
+/* first-use guide (library when empty, reader until 알겠어요) */
+.guide { margin-bottom: 12px; border-color: var(--accent); }
+.guide ol { margin: 8px 0 12px; padding-left: 22px; }
+.guide li { margin: 4px 0; }
+/* buttons big enough to read and press with a finger (44px on a touch screen) */
+.tabs.slim button, button.slim, .menu > summary, .bar button { padding: 6px 12px; font-size: 15px; min-height: 36px; }
+.pager button { min-width: 40px; min-height: 40px; font-size: 18px; }
+.translation.empty button, .tr-btn button { font-size: 19px; padding: 14px 28px; width: min(100%, 360px); }
+.selbar button { min-height: 40px; }
+@media (pointer: coarse) {
+  button, .menu > summary, .button-like, .tabs.slim button, button.slim, .bar button, .pager button { min-height: 44px; }
+  .pager button { min-width: 48px; }
+  button.link { min-height: 0; } /* links inside text stay text */
+  .menu > summary { display: flex; align-items: center; }
+}

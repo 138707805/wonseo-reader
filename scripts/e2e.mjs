@@ -176,6 +176,12 @@ try {
   await page.getByLabel('모든 책에서 찾기').fill('');
   await page.getByRole('link', { name: 'Biology Basics' }).click();
   await page.locator('.original').getByText('Cells are the basic unit of life.').waitFor();
+  // A first-time reader gets the how-to once; 사용법 brings it back.
+  await page.getByRole('region', { name: '사용법' }).getByText('1장 해석하기').waitFor();
+  await page.getByRole('button', { name: '알겠어요' }).click();
+  await page.getByRole('button', { name: '사용법' }).click();
+  await page.getByRole('button', { name: '알겠어요' }).click();
+  assert.equal(await page.getByRole('region', { name: '사용법' }).count(), 0, 'the how-to closes');
   const original = await page.locator('.original').innerText();
   assert.ok(!original.includes('banana') && !original.includes('tiny secret'), 'hidden text kept out of the reading text');
   assert.match(await page.locator('.hidden-list').innerText(), /banana[\s\S]*배경과 같은 색[\s\S]*tiny secret note[\s\S]*작은/);
@@ -950,8 +956,13 @@ try {
   tp.setDefaultTimeout(10000);
   await tp.goto(base);
   await tp.getByText('아직 서재가 비어 있습니다.').waitFor();
+  if (shots) await tp.screenshot({ path: join(shots, '5f-phone-empty-library.png') });
   await tp.locator('input[type=file][accept*=pdf]').setInputFiles(bookD);
   await tp.getByRole('link', { name: 'Two Columns' }).click();
+  if (shots) { await tp.getByRole('button', { name: '알겠어요' }).waitFor(); await tp.screenshot({ path: join(shots, '5g-phone-guide.png') }); }
+  await tp.getByRole('button', { name: '알겠어요' }).click(); // a new phone sees the how-to first
+  const tapH = (await tp.getByRole('button', { name: '다음 장' }).boundingBox()).height;
+  assert.ok(tapH >= 44, `page buttons are big enough for a finger (${tapH}px)`);
   const onPage = (n, timeout = 10000) => tp.waitForFunction((v) => document.querySelector('[aria-label="파일 장 번호로 이동"]')?.value === v, String(n), { timeout });
   const cdp = await touch.newCDPSession(tp);
   const touchSwipe = async (x0, y, dx) => { const t = (type, x) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] });

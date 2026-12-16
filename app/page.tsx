@@ -147,7 +147,14 @@ export default function Library() {
       )}
 
       {books === null ? <p className="muted">불러오는 중…</p> : books.length === 0 ? (
-        <p className="muted">아직 서재가 비어 있습니다.</p>
+        <section className="card guide" aria-label="처음 쓰는 법">
+          <strong>아직 서재가 비어 있습니다.</strong> 이렇게 시작하세요:
+          <ol>
+            <li>위 <b>&lsquo;+ 원서 추가&rsquo;</b>를 눌러 PDF나 한글 파일을 고릅니다.</li>
+            <li>서재에 생긴 <b>책 제목</b>을 누릅니다.</li>
+            <li><b>&lsquo;해석하기&rsquo;</b>를 누르면 한국어 해석이 나옵니다. 궁금한 건 &lsquo;질문&rsquo;에서 AI에게 물어보세요.</li>
+          </ol>
+        </section>
       ) : (
         <section className="books">
           {books.map((b) => {

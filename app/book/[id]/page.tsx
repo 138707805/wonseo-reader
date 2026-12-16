@@ -156,6 +156,7 @@ export default function Reader() {
   const [auto, setAuto] = useState(false);
   const [tr, setTr] = useState<string | null>(null);
   const [flow, setFlow] = useState<'page' | 'scroll'>('page'); // turn page by page, or scroll through the book
+  const [guide, setGuide] = useState(false); // 처음 쓰는 사람용 사용법 (once, then from the 사용법 button)
   const [trs, setTrs] = useState<Record<number, string> | null>(null); // the scroll view's saved translations, by page
   const [sums, setSums] = useState<Record<string, string>>({}); // saved summaries by range 'a-b'
   const [outline, setOutline] = useState<{ page: number; title: string }[] | null>(null); // the PDF's chapters; null: not read yet
@@ -213,6 +214,7 @@ export default function Reader() {
     const f = Number(localStorage.getItem('fontSize'));
     if (f >= FS_MIN && f <= FS_MAX) setFs(f);
     setFlow(localStorage.getItem('flow') === 'scroll' ? 'scroll' : 'page');
+    setGuide(!localStorage.getItem('guideSeen'));
     setOutline(null);
   }, [id]);
   const stopRef = useRef(false);
@@ -925,6 +927,7 @@ export default function Reader() {
         <div className="row">
           <Link href="/">← 서재</Link>
           <span className="title" title={book.title}>{book.title}</span>
+          <button className="slim" style={{ marginLeft: 'auto' }} aria-expanded={guide} onClick={() => setGuide(!guide)}>사용법</button>
         </div>
         {(busy || err) && (
           <div className="row status">
@@ -966,6 +969,18 @@ export default function Reader() {
       <main className="read-wrap" ref={wrapRef}
         onPointerDown={swipeStart} onPointerMove={swipeMove} onPointerUp={swipeEnd} onPointerCancel={swipeEnd}
         onMouseDown={(e) => { if (swipe.current) e.preventDefault(); }}>
+        {guide && (
+          <section className="card guide" aria-label="사용법">
+            <strong>이렇게 쓰세요</strong>
+            <ol>
+              <li><b>해석:</b> {flow === 'scroll' ? "장마다 있는 '해석하기'" : <>&lsquo;{page}장 해석하기&rsquo;</>} 큰 버튼을 누르면 이 장이 한국어로 바뀝니다. 한 번 해석한 장은 저장됩니다.</li>
+              <li><b>다음 장:</b> 오른쪽 아래 ▶ 버튼, 또는 화면을 옆으로 밀기.</li>
+              <li><b>모르는 부분:</b> 원서 글자를 손가락으로 길게 눌러(컴퓨터는 끌어서) 고르면 &lsquo;선택한 부분 해석&rsquo;·&lsquo;이 부분 질문&rsquo; 버튼이 나옵니다.</li>
+              <li><b>위 버튼:</b> 요약(핵심만) · 질문(책 내용을 AI에게 묻기) · 찾기(책 안에서 찾기) · 메모(형광펜·단어장). 글자 크기는 &lsquo;보기&rsquo;에.</li>
+            </ol>
+            <button className="primary" onClick={() => { setGuide(false); localStorage.setItem('guideSeen', '1'); }}>알겠어요</button>
+          </section>
+        )}
         {/* A short row: the main tools, then menus for what is changed seldom (more tools, view, translation settings). */}
         <div className="toolline">
           <div className="row toolrow">
