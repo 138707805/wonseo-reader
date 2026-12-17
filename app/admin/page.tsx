@@ -73,7 +73,7 @@ export default function AdminPage() {
     <main className="wrap stack">
       <div className="row">
         <h1 style={{ margin: 0 }}>관리자</h1>
-        <Link href="/" style={{ marginLeft: 'auto' }}>← 서재</Link>
+        <Link href="/" replace style={{ marginLeft: 'auto' }}>← 서재</Link>
       </div>
       {msg && <p role="status" className={/저장했습니다/.test(msg) ? 'muted' : 'error'}>{msg}</p>}
 

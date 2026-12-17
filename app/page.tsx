@@ -100,7 +100,7 @@ export default function Library() {
     <main className="wrap stack">
       <div className="row">
         <h1 style={{ margin: 0 }}>원서 읽기 도우미</h1>
-        <span className="row" style={{ marginLeft: 'auto' }}><Link href="/compare">논문 비교표</Link><EngineSelect /></span>
+        <span className="row" style={{ marginLeft: 'auto' }}><Link href="/compare" replace>논문 비교표</Link><EngineSelect /></span>
       </div>
       <p className="muted">
         PDF 원서와 한글(HWP·HWPX) 문서를 여러 권 넣어 두고 한국어 해석·요약·질문·찾기로 공부하세요. 책은 이 기기의 브라우저에 저장되고,
@@ -219,7 +219,7 @@ export default function Library() {
         </div>
         {backupMsg && <p role={backupMsg.error ? 'alert' : 'status'} className={backupMsg.error ? 'error' : undefined}>{backupMsg.text}</p>}
       </section>
-      <footer className="muted" style={{ marginTop: 24, fontSize: 13 }}><Link href="/admin">관리자</Link></footer>
+      <footer className="muted" style={{ marginTop: 24, fontSize: 13 }}><Link href="/admin" replace>관리자</Link></footer>
     </main>
   );
 }

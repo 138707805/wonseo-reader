@@ -510,7 +510,7 @@ export default function Reader() {
   }, [flowOn, pdf, book, page]);
 
   if (book === undefined) return <main className="wrap muted">불러오는 중…</main>;
-  if (book === null) return <main className="wrap">책을 찾지 못했습니다. <Link href="/">서재로</Link></main>;
+  if (book === null) return <main className="wrap">책을 찾지 못했습니다. <Link href="/" replace>서재로</Link></main>;
 
   const cur = book.pages[page - 1];
   const paras = cur.text ? cur.text.split('\n\n') : [];
@@ -925,7 +925,7 @@ export default function Reader() {
     <>
       <header className="bar">
         <div className="row">
-          <Link href="/">← 서재</Link>
+          <Link href="/" replace>← 서재</Link>
           <span className="title" title={book.title}>{book.title}</span>
           <button className="slim" style={{ marginLeft: 'auto' }} aria-expanded={guide} onClick={() => setGuide(!guide)}>사용법</button>
         </div>

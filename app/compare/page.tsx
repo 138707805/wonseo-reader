@@ -72,7 +72,7 @@ export default function Compare() {
   return (
     <main className="wrap stack">
       <div className="row">
-        <Link href="/">← 서재</Link>
+        <Link href="/" replace>← 서재</Link>
         <h1 style={{ margin: 0 }}>논문 비교표</h1>
         <span style={{ marginLeft: 'auto' }}><EngineSelect /></span>
       </div>
@@ -80,7 +80,7 @@ export default function Compare() {
         서재의 논문·책을 골라 같은 항목(연구 질문, 방법, 결과…)으로 나란히 봅니다. 자료마다 앞부분과 방법·결과·한계를 다룬 몇 장만 AI(가벼운 모델)에 보내고,
         칸마다 근거 장을 붙입니다. 근거를 누르면 그 장이 열리니 과제에 쓰기 전에 꼭 원문으로 확인하세요.
       </p>
-      {books.length < 2 ? <p>서재에 자료가 2개 이상 있어야 비교할 수 있습니다. <Link href="/">서재로</Link></p> : (
+      {books.length < 2 ? <p>서재에 자료가 2개 이상 있어야 비교할 수 있습니다. <Link href="/" replace>서재로</Link></p> : (
         <>
           <fieldset className="card stack">
             <legend>비교할 자료 (최대 {MAX_BOOKS}개)</legend>
