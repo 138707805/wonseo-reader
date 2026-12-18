@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { all, deleteBook, get, keys, put, type Book } from '@/lib/db';
 import { saveFile } from '@/lib/save';
 import { fmtTokens, fmtUsd, needsOcr, searchPages, translateEstimate, type Hit } from '@/lib/text';
+import { dailyWords, loadDailyDone, type DailyDone, type Word, type WordRef } from '@/lib/study';
 import { EngineSelect } from '@/components/EngineSelect';
 import { getStatus, type Price } from '@/lib/ai';
 import { SyncPanel } from '@/components/Sync';
@@ -22,11 +23,19 @@ export default function Library() {
   const [price, setPrice] = useState<Price>();
   const [withFile, setWithFile] = useState<Set<string>>(new Set());
   const [backupMsg, setBackupMsg] = useState<{ text: string; error?: boolean } | null>(null);
+  const [review, setReview] = useState<{ due: number; total: number; picked: number; done: DailyDone | null } | null>(null);
   useEffect(() => { getStatus().then((s) => setPrice(s.translatePrice)); }, []);
 
-  const reload = () => Promise.all([all<Book>('books'), keys('files')]).then(([bs, fs]) => {
-    setBooks(bs.sort((a, b) => b.addedAt - a.addedAt));
+  const reload = () => Promise.all([all<Book>('books'), keys('files')]).then(async ([bs, fs]) => {
+    const sorted = bs.sort((a, b) => b.addedAt - a.addedAt);
+    setBooks(sorted);
     setWithFile(new Set(fs.map(String)));
+    // 오늘의 5개 복습: 모든 책의 단어장을 모아 오늘 복습할 5개와 복습 대기 수를 센다.
+    const vocab = await Promise.all(sorted.map(async (b) => (await get<Word[]>('cache', `${b.id}:vocab`)) ?? []));
+    const refs: WordRef[] = sorted.flatMap((b, i) => vocab[i].map((word) => ({ bookId: b.id, bookTitle: b.title, word })));
+    const now = Date.now();
+    const info = dailyWords(refs, now);
+    setReview({ due: info.due, total: info.total, picked: info.items.length, done: loadDailyDone(now) });
   });
   useEffect(() => {
     reload();
@@ -106,6 +115,36 @@ export default function Library() {
         PDF 원서와 한글(HWP·HWPX) 문서를 여러 권 넣어 두고 한국어 해석·요약·질문·찾기로 공부하세요. 책은 이 기기의 브라우저에 저장되고,
         AI 기능을 쓸 때만 해당 부분의 글자가 AI로 보내집니다(아래 &lsquo;기기 사이 동기화&rsquo;를 켜면 암호화해서 서버에도 보관).
       </p>
+
+      {review && review.total > 0 && (
+        <section className="card stack daily-card" aria-labelledby="daily-review-h" data-testid="daily-review" data-done={review.done ? '1' : '0'}>
+          <div className="row">
+            <strong id="daily-review-h" style={{ fontSize: '1.1em' }}>오늘의 5개 복습</strong>
+            {review.done ? (
+              <span className="badge ok" data-testid="daily-review-badge">✓ 오늘 완료</span>
+            ) : (
+              <span className="badge">{review.picked}개</span>
+            )}
+            <span className="muted" style={{ marginLeft: 'auto' }}>
+              단어장 {review.total}개 · 복습 대기 {review.due}개
+            </span>
+          </div>
+          <p className="muted" data-testid="daily-review-sub">
+            {review.done
+              ? review.due > 0
+                ? `오늘 ${review.done.reviewed}개 복습했어요. 복습 대기 ${review.due}개가 더 있어요.`
+                : `오늘 ${review.done.reviewed}개 복습 완료 — 오늘 복습은 다 했어요.`
+              : review.due > 0
+                ? `복습 대기 ${review.due}개 중 ${review.picked}개를 바로 카드로 복습해요.`
+                : `오늘은 기한이 된 단어가 없어 곧 복습할 ${review.picked}개를 골라 뒀어요.`}
+          </p>
+          <div className="row">
+            <Link href="/review" className="button-like primary" data-testid="daily-review-start">
+              {review.done ? '복습 더 보기 →' : '오늘의 복습 시작 →'}
+            </Link>
+          </div>
+        </section>
+      )}
 
       <label
         className={`drop ${over ? 'over' : ''}`}
