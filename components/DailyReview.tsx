@@ -1,6 +1,7 @@
 'use client';
 import Link from 'next/link';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { Say } from '@/components/Say';
 import { all, get, put, type Book } from '@/lib/db';
 import {
   dailyWords,
@@ -34,6 +35,7 @@ export function DailyReview() {
   const [total, setTotal] = useState(0);
   const [done, setDone] = useState<DailyDone | null>(null);
   const [phase, setPhase] = useState<Phase>('loading');
+  const saving = useRef<Promise<unknown>>(Promise.resolve()); // 저장은 한 번에 하나씩
 
   function begin(items: WordRef[]) {
     setQueue(items);
@@ -85,7 +87,12 @@ export function DailyReview() {
       s.book.id === head.bookId ? { ...s, words: s.words.map((w) => (w.at === head.word.at ? nextWord : w)) } : s,
     );
     setShelf(nextShelf);
-    put('cache', `${head.bookId}:vocab`, nextShelf.find((s) => s.book.id === head.bookId)!.words);
+    // 화면을 연 뒤 동기화가 다른 기기의 단어를 가져왔을 수 있다: 지금 저장된 단어장을 다시 읽어 이 단어만 바꾼다.
+    const key = `${head.bookId}:vocab`;
+    saving.current = saving.current.catch(() => {}).then(async () => {
+      const now = (await get<Word[]>('cache', key)) ?? [];
+      await put('cache', key, now.map((w) => (w.at === nextWord.at ? nextWord : w)));
+    });
     const k = keyOf(head);
     const nextAnswered = k in answered ? answered : { ...answered, [k]: knew };
     setAnswered(nextAnswered);
@@ -181,6 +188,10 @@ export function DailyReview() {
       <strong lang="en" style={{ fontSize: '1.6em' }} data-testid="daily-review-word">
         {c.word.word}
       </strong>
+      <div className="row">
+        <Say text={c.word.word} label="발음 듣기" />
+        {c.word.sentence && <Say text={c.word.sentence} label="문장 듣기" />}
+      </div>
       {c.word.sentence && (
         <p className="muted" lang="en" data-testid="daily-review-sentence">
           {c.word.sentence}

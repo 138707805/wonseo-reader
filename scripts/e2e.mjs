@@ -483,6 +483,39 @@ try {
   await page.getByText('오늘 복습할 카드 0개').waitFor();
   if (shots) await page.screenshot({ path: join(shots, '3c-notes.png') });
 
+  // 오늘의 5개 복습: a word that sync brings while the review is open must survive the answer; words can be heard.
+  {
+    const rv = await browser.newPage();
+    await rv.addInitScript(() => { window.said = []; speechSynthesis.speak = (u) => window.said.push([u.lang, u.text]); });
+    await rv.goto(base);
+    await rv.getByText('아직 서재가 비어 있습니다.').waitFor();
+    const idb = (words) => rv.evaluate((words) => new Promise((resolve, reject) => {
+      const open = indexedDB.open('wonseo-reader', 1);
+      open.onerror = () => reject(open.error);
+      open.onsuccess = () => {
+        const tx = open.result.transaction(['books', 'cache'], 'readwrite');
+        if (words) {
+          tx.objectStore('books').put({ id: 'b', title: 'B', fileName: 'b.pdf', addedAt: 1, pageCount: 1, pages: [{ text: 'x', hidden: [] }] }, 'b');
+          tx.objectStore('cache').put(words, 'b:vocab');
+        }
+        const r = tx.objectStore('cache').get('b:vocab');
+        tx.oncomplete = () => resolve(r.result);
+      };
+    }), words);
+    const w = (at, word) => ({ at, page: 1, word, meaning: `${word} 뜻`, sentence: `A ${word} here.`, box: 0, due: at });
+    await idb([w(1, 'cell'), w(2, 'enzyme')]);
+    await rv.goto(`${base}/review`);
+    await rv.getByRole('button', { name: '발음 듣기: cell' }).click();
+    await rv.getByRole('button', { name: '문장 듣기: A cell here.' }).click();
+    assert.deepEqual(await rv.evaluate(() => window.said), [['en-US', 'cell'], ['en-US', 'A cell here.']]);
+    await idb([w(1, 'cell'), w(2, 'enzyme'), w(3, 'nucleus')]);
+    for (let i = 0; i < 2; i++) { await rv.getByRole('button', { name: '뜻 보기' }).click(); await rv.getByRole('button', { name: '알았다' }).click(); }
+    await rv.getByTestId('daily-review-done').waitFor();
+    await rv.waitForTimeout(200);
+    assert.deepEqual((await idb()).map((x) => [x.word, x.box]), [['cell', 1], ['enzyme', 1], ['nucleus', 0]]);
+    await rv.close();
+  }
+
   const bioUrl = page.url().split('?')[0];
 
   // Search by meaning: a Korean query finds the English page; only the query is sent.

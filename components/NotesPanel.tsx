@@ -1,5 +1,6 @@
 'use client';
 import { useState } from 'react';
+import { Say } from '@/components/Say';
 import { BOX_DAYS, dueWords, notesMarkdown, review, vocabCsv, type Note, type Word } from '@/lib/study';
 import { saveFile } from '@/lib/save';
 
@@ -40,7 +41,7 @@ export function NotesPanel({ title, notes, onNotes, words, onWords, label, go, c
               <button className="link" onClick={() => go(n.page)}>{label(n.page)}</button>
               <span className="row" style={{ marginLeft: 'auto' }}>
                 <button onClick={() => copyQuote(n.text, n.page)}>인용 복사</button>
-                <button onClick={() => onNotes(notes.filter((x) => x.at !== n.at))} aria-label={`${label(n.page)} 형광펜 지우기`}>지우기</button>
+                <button onClick={() => { if (!n.note?.trim() || confirm('여기에 쓴 메모도 함께 지워집니다. 지울까요?')) onNotes(notes.filter((x) => x.at !== n.at)); }} aria-label={`${label(n.page)} 형광펜 지우기`}>지우기</button>
               </span>
             </div>
             <blockquote lang="en">{n.text}</blockquote>
@@ -65,6 +66,7 @@ export function NotesPanel({ title, notes, onNotes, words, onWords, label, go, c
             <p className="muted">남은 카드 {cards.length}장</p>
             <strong lang="en" style={{ fontSize: '1.4em' }}>{cards[0].word}</strong>
             <p className="muted" lang="en">{cards[0].sentence}</p>
+            <div className="row"><Say text={cards[0].word} label="발음 듣기" />{cards[0].sentence && <Say text={cards[0].sentence} label="문장 듣기" />}</div>
             {shown ? (
               <>
                 <p>{cards[0].meaning}</p>
